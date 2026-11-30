@@ -27,8 +27,14 @@ class MacSandbox:
                     runtime_roots.update({Path(library).parent, Path(library).resolve().parent})
         roots = [Path("/System"), Path("/usr"), Path("/Library"), cwd, temporary, *runtime_roots]
         read_rules = " ".join("(subpath " + json.dumps(str(root)) + ")" for root in roots)
+        programs = [executable]
+        # A python.org (framework) Python re-launches itself through its Python.app stub; allow exactly that stub.
+        stub = Path(sys.base_prefix).resolve() / "Resources/Python.app/Contents/MacOS/Python"
+        if stub.is_file() and executable.is_relative_to(Path(sys.base_prefix).resolve()):
+            programs.append(stub)
+        exec_rules = " ".join("(literal " + json.dumps(str(program)) + ")" for program in programs)
         return ("(version 1)\n(deny default)\n"
-                "(allow process-exec (literal " + json.dumps(str(executable)) + "))\n"
+                "(allow process-exec " + exec_rules + ")\n"
                 "(allow sysctl-read)\n(allow file-read-metadata)\n"
                 "(allow file-read* " + read_rules + " (literal \"/\") (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\"))\n"
                 "(deny file-read* (subpath \"/Library/Keychains\"))\n"

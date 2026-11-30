@@ -35,6 +35,7 @@ def office(case, tmp_path):
     host.terminals.open = fake_open
     host.terminals.get = lambda key: tabs.get(key)
     host.terminals.available = lambda: True
+    host.tools_available = lambda: {"claude": True, "codex": False}   # not the real Mac's tools
     secretary = RunContext(goal_id="__office__", run_id="r-main", actor_id="main", role="main", grant_id="__office__", fence=1)
     yield host, secretary, opened, tabs
     host.store.close()
