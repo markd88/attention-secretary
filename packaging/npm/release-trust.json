@@ -1,1 +1,10 @@
-{"schema":1,"keys":{}}
+{
+  "schema": 1,
+  "keys": {
+    "attention-2026": {
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA46MTVDoYlhl+B7S6qlfY\ne1JpD7rNqj4ftyDK3Tsu3c/5/28bQ5mTOwsh/7hs4Ss+DTPEAV63futgX7gUZe7v\n22yhkYCirLVHV16vulI4RP6UWABqI4h8QF3z7XoDoGGjJOE8qHlQZOxb6wjbdBX5\n69F78WNuz3v0y2PVIjJectBGP5d2u0ISNAGK6FUlDBTrYzDpQm/UEHaoiaFwv5RW\nEd3QG3rGd4lFbw5dfH2DHpNOOmXsRRMgaxpf51wKVy1xG71mZqFTOjdQU9Zrp/SA\nbGom0BLKp1mHvw9IJP6AlWZpr2NUGtEoda2aRi2EdvRHsujeYcXds5iAEDZOOk0l\n8Vx0k3X09DYXMO5GLd6AFJqf8J5Y2lB54LmeTdP/xplpBEnxy3CYGEET9d9mfOQH\nN3qRhfOHi9+vxmDaeIyoCVvBikYj5kFHwlegjOACmzMmtAWCr34EtDC9kz1RUO6l\ni0XQbTQNQ6Nl4sC13AR/txl1toQIdxCmMUFz6BQFdgqElFeJQtvE3tsBL46pd2az\nkalIiEkVQkr0ICZTT0tOrzvjmOag/pGkjo3+8MItJxgFHO/oNNdKdgGk/l7H+4US\nIhdNIw6OHUjg2uQevvwmraK+jxUHI8BMAsvFVxPEiYB2Y/0oyeIZNusWqRDKI8Ra\nRcGy8GVCuIHiKWuBi5WKe8ECAwEAAQ==\n-----END PUBLIC KEY-----\n",
+      "min_version": "0.1.0",
+      "max_version": "0.999.999"
+    }
+  }
+}
