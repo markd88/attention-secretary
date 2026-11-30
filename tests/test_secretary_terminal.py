@@ -72,7 +72,7 @@ def screen(host, key=SECRETARY):
     return host.terminals.read(key, 0)["data"].decode("utf-8", "replace")
 
 
-def wait_for(predicate, host, seconds=10):
+def wait_for(predicate, host, seconds=30):   # generous: CI Macs can be slow
     end = time.time() + seconds
     while time.time() < end:
         host.terminals.poll()

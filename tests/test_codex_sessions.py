@@ -45,6 +45,25 @@ while True:
 '''
 
 
+
+def ready_argv(host, *key):
+    """The fake prints its argv on one READY line; wait until that whole line is on screen, then parse it."""
+    found = {}
+    def complete():
+        text = screen(host, *key)
+        if "READY argv=" not in text:
+            return False
+        line = text.split("READY argv=")[-1]
+        if "\n" not in line:
+            return False
+        try:
+            found["argv"] = json.loads(line.splitlines()[0])
+        except ValueError:
+            return False
+        return True
+    assert wait_for(complete, host)
+    return found["argv"]
+
 def test_the_command_line_starts_codex_like_the_users_own(tmp_path):
     mcp = tmp_path / "mcp.json"
     mcp.write_text(json.dumps({"mcpServers": {"attention": {"command": "/bin/backend", "args": ["mcp-stdio"]}}}))
@@ -81,7 +100,7 @@ def test_a_codex_task_session_starts_answers_its_terminal_and_reports_turn_ends(
     assert host.executions.get(ident)["tool"] == "codex"
     # The fake waits for the colour answers before it prints anything: seeing READY means the Host answered them.
     assert wait_for(lambda: "READY" in screen(host, ident), host)
-    argv = json.loads(screen(host, ident).split("READY argv=")[-1].splitlines()[0])
+    argv = ready_argv(host, ident)
     assert "Compare winners" in next(v for v in argv if v.startswith("developer_instructions="))   # the brief, off screen
     assert argv[-1].startswith("📋")                                                             # one short line on screen
     terminal = host.terminals.get(ident)
@@ -115,7 +134,7 @@ def test_a_task_moves_to_codex_with_its_progress(office, tmp_path, monkeypatch):
     assert moved["tool"] == "codex" and moved["terminal"] != old
     assert host.executions.get(old)["state"] == "stopped"                     # the task keeps one session
     assert wait_for(lambda: "READY" in screen(host, moved["terminal"]), host)
-    argv = json.loads(screen(host, moved["terminal"]).split("READY argv=")[-1].splitlines()[0])
+    argv = ready_argv(host, moved["terminal"])
     brief = next(v for v in argv if v.startswith("developer_instructions="))
     assert "之前是用 Claude Code 做的" in brief and "已经比较了两家" in brief
     with pytest.raises(ValueError, match="already uses"):
@@ -204,7 +223,7 @@ def test_the_secretary_runs_on_codex_with_hidden_notes(office, tmp_path, monkeyp
     assert wait_for(lambda: "READY" in screen(host), host)
     terminal = host.terminals.get("secretary")
     assert terminal.tool == "codex" and terminal.codex_hooks
-    argv = json.loads(screen(host).split("READY argv=")[-1].splitlines()[0])
+    argv = ready_argv(host)
     assert any(v.startswith("hooks.UserPromptSubmit=") for v in argv) and any(v.startswith("hooks.Stop=") for v in argv)
     rules = next(v for v in argv if v.startswith("developer_instructions="))
     assert "publish_home" in rules and "Messages that start with 📋" not in rules          # the secretary's own rules
