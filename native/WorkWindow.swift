@@ -1,0 +1,364 @@
+import AppKit
+import WebKit
+import UniformTypeIdentifiers
+
+final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    enum DisconnectedState {
+        case firstStart
+        case startFailed
+        case needsApplicationsInstall
+        var title: String {
+            switch self {
+            case .firstStart: return "先让秘书上班"
+            case .startFailed: return "秘书启动失败"
+            case .needsApplicationsInstall: return "请先放到应用程序目录"
+            }
+        }
+        var message: String {
+            switch self {
+            case .firstStart:
+                return "Attention 还没启动过后台。点“开始上班”后，后台会在登录后自动运行；模型连接和信任要求仍会在工作窗口说明。"
+            case .startFailed:
+                return "刚才没能把秘书叫起来。点“重试上班”再试一次；如果还是不行，再检查当前安装是否只有一个。"
+            case .needsApplicationsInstall:
+                return "Attention 需要放在“应用程序”目录，才能稳定启动后台并在登录后自动运行。"
+            }
+        }
+        var buttonTitle: String {
+            switch self {
+            case .firstStart: return "开始上班"
+            case .startFailed: return "重试上班"
+            case .needsApplicationsInstall: return "在访达中显示"
+            }
+        }
+    }
+    let client: ServiceClient
+    let settings: AppSettings
+    private let window: NSWindow
+    private let web: WKWebView
+    private var endpoint: ServiceEndpoint?
+    private var captured = false
+    private var disconnectedState: DisconnectedState = .firstStart
+    /// Called when the user marks an item done in the window.
+    var onCompleted: (() -> Void)?
+    init(client: ServiceClient, settings: AppSettings) {
+        self.client = client; self.settings = settings
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        web = WKWebView(frame: .zero, configuration: config)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init()
+        window.title = L("Attention · 工作窗口")
+        window.isReleasedWhenClosed = false
+        window.delegate=self
+        window.minSize = NSSize(width: 680, height: 480)
+        window.center()
+        window.contentView = web
+        web.navigationDelegate = self; web.uiDelegate = self
+        config.userContentController.add(self, name: "selectProject")
+        config.userContentController.add(self, name: "selectTaskWorkspace")
+        config.userContentController.add(self, name: "openExecution")
+        config.userContentController.add(self, name: "selectProfile")
+        config.userContentController.add(self, name: "exportLedger")
+        config.userContentController.add(self, name: "itemCompleted")
+        config.userContentController.add(self, name: "updateApp")
+        config.userContentController.add(self, name: "revealWorkspace")
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let endpoint = endpoint, let url = message.frameInfo.request.url,
+              endpoint.allowsProjectPicker(url, isMainFrame: message.frameInfo.isMainFrame) else { return }
+        if message.name=="selectTaskWorkspace" {
+            guard let body=message.body as? [String:String],let mode=body["mode"],let token=body["token"],
+                  ["existing","new"].contains(mode),UUID(uuidString:token) != nil else {return}
+            let panel:NSSavePanel
+            if mode=="existing" {
+                let open=NSOpenPanel();open.canChooseFiles=false;open.canChooseDirectories=true
+                open.allowsMultipleSelection=false;open.canCreateDirectories=true;panel=open  // "New Folder" for a new project
+            } else {
+                let save=NSSavePanel();save.nameFieldStringValue="Attention-work";save.canCreateDirectories=false
+                panel=save
+            }
+            panel.prompt=L(mode=="new" ? "选择新目录位置":"选择文件夹")
+            panel.beginSheetModal(for:window) {response in
+                guard response == .OK,let selected=panel.url,
+                      let data=try? JSONSerialization.data(withJSONObject:[token,selected.path]),
+                      let encoded=String(data:data,encoding:.utf8) else {return}
+                // Fill the form only. The user still saves through revision-checked API;
+                // opening a picker neither creates directories nor grants execution rights.
+                self.web.evaluateJavaScript("window.ddSetTaskWorkspacePath && window.ddSetTaskWorkspacePath(...\(encoded));",completionHandler:nil)
+            }
+            return
+        }
+        if message.name=="updateApp" {
+            guard let version=message.body as? String else {return}
+            client.request(path:"/v1/updates/check",body:[:]) {result in
+                guard case .success(let state)=result,state["latest"] as? String == version else {return}
+                self.client.updatePlan(version:version) {result in
+                    guard case .success(let plan)=result else {let alert=NSAlert();alert.messageText=L("无法启动更新：需要稳定安装位置和可用 Node.js。");alert.beginSheetModal(for:self.window);return}
+                    let alert=NSAlert();alert.messageText=L("更新 Attention？")
+                    alert.informativeText=L("等待当前工作空闲后验证并更新，保留数据；未发送的输入会阻止更新。更新失败请重新打开查看，必要时恢复安装事务。")
+                    alert.addButton(withTitle:L("开始更新"));alert.addButton(withTitle:L("取消"))
+                    alert.beginSheetModal(for:self.window) {response in
+                        guard response == .alertFirstButtonReturn else {return}
+                        let process=Process();process.executableURL=plan.executable;process.arguments=plan.arguments
+                        process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
+                        process.terminationHandler={p in DispatchQueue.main.async{
+                            if p.terminationStatus != 0 {let failed=NSAlert();failed.messageText=L("更新未完成，旧安装和数据请先核对；不要反复更新。");failed.beginSheetModal(for:self.window)}
+                        }}
+                        do {try process.run()} catch {let failed=NSAlert();failed.messageText=L("无法启动更新：需要稳定安装位置和可用 Node.js。");failed.beginSheetModal(for:self.window)}
+                    }
+                }
+            }
+            return
+        }
+        if message.name == "itemCompleted" { onCompleted?(); return }
+        if message.name == "revealWorkspace" {
+            // Only a task's own folder inside Attention's workspaces; nothing else on disk is opened from the page.
+            guard let path = message.body as? String else { return }
+            let root = settings.root.appendingPathComponent("workspaces").standardizedFileURL.resolvingSymlinksInPath()
+            let folder = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+            var isDirectory: ObjCBool = false
+            guard folder.path.hasPrefix(root.path + "/"),
+                  FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { return }
+            NSWorkspace.shared.open(folder)
+            return
+        }
+        if message.name == "exportLedger" {
+            let completed: (Result<Data,Error>)->Void = { result in
+                guard case .success(let data) = result else {
+                    let alert = NSAlert(); alert.messageText = L("导出未成功，请检查本机后台连接。")
+                    alert.beginSheetModal(for: self.window); return
+                }
+                let panel = NSSavePanel(); panel.nameFieldStringValue = "secretary-ledger.md"
+                panel.beginSheetModal(for: self.window) { response in
+                    guard response == .OK, let selected = panel.url else { return }
+                    do { try data.write(to: selected, options: .atomic) }
+                    catch {
+                        let alert = NSAlert(); alert.messageText = L("无法写入选择的位置。")
+                        alert.beginSheetModal(for: self.window)
+                    }
+                }
+            }
+            client.exportLedger(completion:completed)
+            return
+        }
+        if message.name == "openExecution" {
+            guard let body = message.body as? [String: String], let path = body["path"] else { return }
+            let target = URL(fileURLWithPath: path).standardizedFileURL
+            let resolved = target.resolvingSymlinksInPath()
+            let root = settings.root.appendingPathComponent("runtime/interactive").resolvingSymlinksInPath().standardizedFileURL
+            guard target == resolved, target.deletingLastPathComponent() == root, target.pathExtension == "command",
+                  FileManager.default.isExecutableFile(atPath: target.path),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: target.path),
+                  let permissions = attributes[.posixPermissions] as? NSNumber,
+                  permissions.intValue & 0o077 == 0 else { return }
+            NSWorkspace.shared.open(target)
+            return
+        }
+        guard message.name == "selectProject" || message.name == "selectProfile" else { return }
+        let choosingProfile = message.name == "selectProfile"
+        let panel = NSOpenPanel(); panel.canChooseDirectories = !choosingProfile; panel.canChooseFiles = choosingProfile
+        panel.allowsMultipleSelection = false; panel.prompt = choosingProfile ? L("选择连接配置") : L("选择项目")
+        if choosingProfile { panel.allowedContentTypes = [.json] }
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let selected = panel.url,
+                  let data = try? JSONSerialization.data(withJSONObject: [selected.path]), let encoded = String(data: data, encoding: .utf8) else { return }
+            let callback = choosingProfile ? "ddSetProfilePath" : "ddSetProjectPath"
+            self.web.evaluateJavaScript("window.\(callback) && window.\(callback)(\(encoded)[0]);", completionHandler: nil)
+        }
+    }
+    func windowWillClose(_ notification:Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        if !UserDefaults.standard.bool(forKey:"windowCloseExplained") && !settings.quitAfterSnapshot {
+            UserDefaults.standard.set(true,forKey:"windowCloseExplained")
+            DispatchQueue.main.async {
+                let alert=NSAlert();alert.messageText=L("窗口已关闭，后台工作没有停止")
+                alert.informativeText=L("可从菜单栏重新打开。要停止秘书和执行任务，请选择“退出 Attention”。")
+                alert.runModal()
+            }
+        }
+    }
+    func open() {
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        web.evaluateJavaScript("window.ddWindowOpened && window.ddWindowOpened();",completionHandler:nil)
+        client.connect { result in
+            switch result {
+            case .success(let endpoint): self.load(endpoint)
+            case .failure:
+                if self.userQuitBefore() {
+                    self.showDisconnected(.firstStart)
+                    self.handleDisconnectedAction()
+                    return
+                }
+                self.showDisconnected(self.defaultDisconnectedState())
+            }
+        }
+    }
+    func reconnect(_ value: ServiceEndpoint) { if endpoint?.bootID != value.bootID { load(value) } }
+    private func load(_ endpoint: ServiceEndpoint) {
+        window.contentView = web
+        self.endpoint = endpoint
+        guard let data = try? JSONSerialization.data(withJSONObject: [endpoint.origin, endpoint.capability]),
+              let encoded = String(data: data, encoding: .utf8) else { return }
+        let source = "(() => { const [origin, capability] = \(encoded); if (location.origin !== origin) return; const bind = () => window.ddSetCapability && window.ddSetCapability(capability); if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind, {once:true}); else bind(); })();"
+        web.configuration.userContentController.removeAllUserScripts()
+        web.configuration.userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        web.load(URLRequest(url: URL(string: endpoint.origin)!))
+    }
+    /// Quitting Attention stops the background and leaves a "user stopped" mark. Opening the app again is the user
+    /// asking for work, so start right away instead of asking for another click.
+    private func userQuitBefore() -> Bool {
+        BackgroundStopState.load(root: settings.root).stopped
+    }
+    private func defaultDisconnectedState() -> DisconnectedState {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let local = BackgroundLocalState.load(root: settings.root, home: home)
+        return local.hasLaunchAgent ? .startFailed : .firstStart
+    }
+    private func selectableLabel(_ text: String, font: NSFont, wrapping: Bool = false) -> NSTextField {
+        let field = wrapping ? NSTextField(wrappingLabelWithString: L(text)) : NSTextField(labelWithString: L(text))
+        field.font = font
+        field.isSelectable = true
+        field.isEditable = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.allowsEditingTextAttributes = false
+        if wrapping {
+            field.maximumNumberOfLines = 0
+            field.lineBreakMode = .byWordWrapping
+        }
+        return field
+    }
+    private func showDisconnected(_ state: DisconnectedState) {
+        // App-owned welcome screen: no task state, capability or remote content. Same look as the web welcome screen,
+        // which takes over at step 3 once the background service is up.
+        web.configuration.userContentController.removeAllUserScripts()
+        endpoint = nil
+        disconnectedState = state
+        window.contentView = web
+        web.loadHTMLString(WelcomePage.html(state: state), baseURL: nil)
+    }
+    /// Advance the welcome screen's bar while the Mac app does steps 1 and 2 itself.
+    private func welcomeProgress(_ step: Int, _ text: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [L(text)]), let json = String(data: data, encoding: .utf8) else { return }
+        web.evaluateJavaScript("window.progress && window.progress(\(step), \(json)[0]);", completionHandler: nil)
+    }
+    @objc private func handleDisconnectedAction() {
+        switch disconnectedState {
+        case .needsApplicationsInstall:
+            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        case .firstStart, .startFailed:
+            welcomeProgress(1, "准备工作目录…")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                self.welcomeProgress(2, "正在启动本地后台…")
+                self.startBackgroundFromError()
+            }
+        }
+    }
+    @objc private func startBackgroundFromError() {
+        client.startBackground { result in
+            switch result {
+            case .success:
+                self.client.request(path:"/v1/control",body:["action":"start_work"]) { result in
+                    if case .success = result {self.window.contentView=self.web;self.open()}
+                    else {self.showDisconnected(.startFailed)}
+                }
+            case .failure(let error):
+                if case LocalError.invalidInstallLocation = error { self.showDisconnected(.needsApplicationsInstall) }
+                else { self.showDisconnected(.startFailed) }
+            }
+        }
+    }
+    func applyLanguage() { window.title = L("Attention · 工作窗口") }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if url.absoluteString == "about:blank" { decisionHandler(.allow); return }
+        if endpoint == nil, url.scheme == "attention", url.host == "action" { handleDisconnectedAction(); decisionHandler(.cancel); return }
+        if let endpoint = endpoint, endpoint.contains(url), url.path.isEmpty || url.path == "/" { decisionHandler(.allow); return }
+        if let endpoint = endpoint, let source = navigationAction.sourceFrame.request.url,
+           endpoint.allowsExternalLink(url, from: source, isMainFrame: navigationAction.sourceFrame.isMainFrame,
+                                       userActivated: navigationAction.navigationType == .linkActivated) { NSWorkspace.shared.open(url) }
+        decisionHandler(.cancel)
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let endpoint = endpoint, let target = navigationAction.request.url, let source = navigationAction.sourceFrame.request.url,
+           endpoint.allowsExternalLink(target, from: source, isMainFrame: navigationAction.sourceFrame.isMainFrame,
+                                       userActivated: navigationAction.navigationType == .linkActivated) { NSWorkspace.shared.open(target) }
+        return nil
+    }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard let endpoint = endpoint, let url = frame.request.url,
+              endpoint.allowsProjectPicker(url, isMainFrame: frame.isMainFrame) else { completionHandler(false); return }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: L("确认"))
+        alert.addButton(withTitle: L("取消"))
+        alert.beginSheetModal(for: window) { result in completionHandler(result == .alertFirstButtonReturn) }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let path = settings.snapshotPath, endpoint != nil, !captured else { return }
+        // Snapshot only this app's view, never the user's desktop or other windows.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            webView.takeSnapshot(with: nil) { image, error in
+                guard let image = image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                      let png = rep.representation(using: .png, properties: [:]) else { return }
+                do { try png.write(to: path, options: .atomic); self.captured = true; if self.settings.quitAfterSnapshot { NSApp.terminate(nil) } }
+                catch { NSLog("App-view snapshot could not be saved") }
+            }
+        }
+    }
+}
+
+
+/// The first screen: logo, welcome, and a progress bar for the six setup steps. The Mac app shows it before the
+/// background service exists (steps 1-2); the web page shows the same design from step 3 on.
+enum WelcomePage {
+    /// The A logo from Resources, inlined so the generated page needs no file access.
+    static let logo: String = {
+        guard let url = Bundle.main.url(forResource: "Logo", withExtension: "png"), let data = try? Data(contentsOf: url) else { return "" }
+        return "data:image/png;base64," + data.base64EncodedString()
+    }()
+    static func html(state: WorkWindow.DisconnectedState) -> String {
+        func esc(_ text: String) -> String {
+            text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        }
+        var title = L("欢迎使用 Attention"), sub = L("把注意力留给决策。"), failedStep = 0, failText = "", detail = ""
+        switch state {
+        case .firstStart: break
+        case .startFailed: failedStep = 2; failText = L(state.title); detail = L(state.message); sub = ""
+        case .needsApplicationsInstall: failedStep = 1; failText = L(state.title); detail = L(state.message); sub = ""
+        }
+        let bar = failedStep > 0 ? "<div class='bar'><div class='fill failed' style='width:\(Int(Double(failedStep) / 6 * 100))%'></div></div>" : "<div class='bar' id='bar' hidden><div class='fill' id='fill'></div></div>"
+        let step = failedStep > 0 ? "<div class='step'><span class='count'>\(failedStep)/6</span>\(esc(failText))</div><div class='detail'>\(esc(detail))</div>" : "<div class='step' id='step'></div>"
+        return """
+        <!doctype html><html><head><meta charset='utf-8'><style>
+        html,body{margin:0;height:100%;background:#f7f7f6;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,sans-serif;-webkit-user-select:text}
+        main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;box-sizing:border-box}
+        h1{font-size:32px;font-weight:600;letter-spacing:-0.5px;margin:24px 0 10px;text-align:center}.cn{margin-left:.3em;font-weight:400;opacity:.55}
+        .sub{font-size:14px;color:#6e6e73;margin:0 0 30px;text-align:center;max-width:440px;line-height:1.6}
+        .bar{width:420px;max-width:90%;height:3px;background:#e6e6e6;border-radius:2px;overflow:hidden;margin-top:24px}
+        .fill{height:100%;width:0;background:#1d1d1f;transition:width .5s ease}.fill.failed{background:#e24b4a}
+        .step{margin-top:24px;font-size:15px;min-height:22px;font-variant-numeric:tabular-nums;text-align:center}.count{margin-right:10px}
+        .detail{margin-top:10px;max-width:440px;font-size:13px;line-height:1.7;color:#6e6e73;text-align:center}
+        a.go{display:inline-block;margin-top:18px;background:#1d1d1f;color:#fff;text-decoration:none;border-radius:8px;padding:8px 26px;font-size:14px}
+        </style></head><body><main>
+        <img src='\(WelcomePage.logo)' width='72' height='72' alt=''>
+        <h1>\(esc(title))\(AppLanguage.current == "zh" && title == L("欢迎使用 Attention") ? "<span class='cn'>留意</span>" : "")</h1>\(sub.isEmpty ? "" : "<p class='sub' id='sub'>\(esc(sub))</p>")
+        \(bar)\(step)
+        <a class='go' id='go' href='attention://action'>\(esc(L(state.buttonTitle == "开始上班" ? "开始" : state.buttonTitle)))</a>
+        </main><script>
+        window.progress = function(n, text) {
+          var bar = document.getElementById('bar'), fill = document.getElementById('fill'), step = document.getElementById('step');
+          var sub = document.getElementById('sub'), go = document.getElementById('go');
+          if (!bar || !fill || !step) return;
+          bar.hidden = false; if (sub) sub.style.visibility = 'hidden'; if (go) go.style.display = 'none';
+          fill.style.width = Math.round(n / 6 * 100) + '%';
+          step.innerHTML = ''; var c = document.createElement('span'); c.className = 'count'; c.textContent = n + '/6';
+          step.appendChild(c); step.appendChild(document.createTextNode(text));
+        };
+        </script></body></html>
+        """
+    }
+}

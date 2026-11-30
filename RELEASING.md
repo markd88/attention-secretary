@@ -1,0 +1,45 @@
+# 发布新版本
+
+发布由 GitHub Actions 自动完成（`.github/workflows/release.yml`）。打一个 `v` 开头的版本标签并推送，就会：
+
+1. 检查标签和代码里的版本号一致；
+2. 把仓库地址写进 App（`src/attention/release.py` 的 `REPOSITORY`），让「有新版本」的检查生效；
+3. 跑全部测试；
+4. 分别为 Apple 芯片和 Intel 打包 `Attention.app`，生成 zip 和 DMG；
+5. 用发布私钥给发布清单签名，并当场用安装器里的公钥验一遍；
+6. 创建 GitHub Release，上传 App、DMG、`SHA256SUMS`、`release-manifest.json` 和签名；
+7. 如果仓库设置了 `NPM_TOKEN`，把仓库地址写进 npm 包，发布 `attention-secretary`。
+
+## 步骤
+
+1. 改版本号，三处保持一致：
+   - `src/attention/__init__.py` 的 `__version__`
+   - `pyproject.toml` 的 `version`
+   - `packaging/npm/package.json` 的 `version`
+2. 提交，然后打标签并推送，比如 `v0.2.0`：
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+## 第一次发布前（仓库设置）
+
+在 Settings → Secrets and variables → Actions 里：
+
+- Secret `ATTENTION_RELEASE_PRIVATE_KEY`：发布私钥（PEM）。
+- Variable `ATTENTION_RELEASE_KEY_ID`：这把密钥的 ID，和 `packaging/npm/release-trust.json` 里的一致。
+- Secret `NPM_TOKEN`（可选）：npm 的 Automation 令牌。不加就只发 GitHub Release，不发 npm 包。
+
+没有配置签名密钥时，发布流程会拒绝发布。
+
+## 签名
+
+App 只做 ad-hoc 签名，没有苹果开发者签名或公证，第一次打开需要用户在「隐私与安全性」里放行。
+
+发布签名是另一回事：它让安装器确认下载到的东西确实是作者发布的、没被改过。
+
+- 清单用 RSA-PSS / SHA-256 签名（RSA 3072 或 4096 位），绑定版本、文件名、架构、大小和 SHA-256。
+- `packaging/npm/release-trust.json` 是随安装器发布的公钥列表，每把密钥写明适用的版本范围。安装器只信这里的公钥，下载的清单不能自己添加信任，也不能用环境变量覆盖。
+- 轮换密钥：先发一个带新公钥的安装器，再用新 key_id 签之后的版本。
+- 私钥只放在作者自己的安全环境和上面的 GitHub Secret 里，不提交、不放进 App 或 npm 包。
+- 本地签名：`scripts/sign_release.js --directory <目录> --version <版本> --key-id <ID> --private-key <私钥文件>`，输出 `release-manifest.json`、`release-manifest.sig` 和 `SHA256SUMS`。

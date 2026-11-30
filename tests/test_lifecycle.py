@@ -1,0 +1,86 @@
+"""Synthetic PTY and loopback lifecycle checks; no real model or user install."""
+import asyncio
+import json
+import subprocess
+import sys
+import pytest
+from fastapi.testclient import TestClient
+from attention.api.routes import create_app
+from attention.contracts import ActorContext,RuntimeSettings
+from attention.daemon import build_host
+from attention.lifecycle import stopped
+from test_secretary_terminal import office,tick,wait_for,screen,SECRETARY
+
+
+def test_stop_work_closes_owned_claude_not_external_and_preserves_view(office):
+    host,clock=office
+    tick(host);assert wait_for(lambda:'READY' in screen(host),host)
+    external=subprocess.Popen([sys.executable,'-c','import signal;signal.pause()'],start_new_session=True)
+    app=create_app(host,host.artifacts.paths,RuntimeSettings());origin='http://127.0.0.1:8765';app.state.auth.bind_origin(origin)
+    headers={'Authorization':'Bearer '+app.state.auth.ui_token,'Origin':origin}
+    try:
+        with TestClient(app,base_url=origin) as client:
+            assert client.post('/v1/control',json={'action':'stop_work'}).status_code==401
+            result=client.post('/v1/control',headers=headers,json={'action':'stop_work'})
+            assert result.status_code==200 and result.json()['work_stopped'] is True
+            assert external.poll() is None and not any(t.alive() for t in host.terminals.terminals.values())
+            assert stopped(host)
+            tick(host);assert not any(t.alive() for t in host.terminals.terminals.values())
+            view=client.get('/v1/status',headers=headers).json()
+            assert view['service']['work_stopped'] is True
+            assert client.post('/v1/control',headers=headers,json={'action':'start_work'}).status_code==200
+            assert not stopped(host)
+    finally:external.terminate();external.wait(timeout=5)
+
+
+def test_stop_failure_keeps_intent_and_does_not_signal_shutdown(case,monkeypatch):
+    host=build_host(case.paths,RuntimeSettings());app=create_app(host,case.paths,RuntimeSettings())
+    origin='http://127.0.0.1:8765';app.state.auth.bind_origin(origin);app.state.shutdown=asyncio.Event()
+    headers={'Authorization':'Bearer '+app.state.auth.ui_token,'Origin':origin}
+    async def denied():raise PermissionError('not stopped')
+    monkeypatch.setattr(host.supervisor,'stop_all',denied)
+    try:
+        with TestClient(app,base_url=origin) as client:
+            assert client.post('/v1/control',headers=headers,json={'action':'stop'}).status_code==409
+            assert stopped(host) and not app.state.shutdown.is_set()
+            state=client.get('/v1/status',headers=headers).json()['service']
+            assert state['work_stopped'] is True and state['stop_confirmed'] is False
+    finally:host.store.close()
+
+
+def test_unstopped_terminal_retains_process_and_does_not_fake_finish(case,monkeypatch):
+    from types import SimpleNamespace
+    host=build_host(case.paths,RuntimeSettings())
+    class Unstoppable:
+        pid=12345
+        def wait(self,timeout):raise subprocess.TimeoutExpired('synthetic',timeout)
+    terminal=SimpleNamespace(key='synthetic',process=Unstoppable())
+    host.terminals.terminals['synthetic']=terminal
+    monkeypatch.setattr('attention.agents.terminals.os.killpg',lambda *args:None)
+    monkeypatch.setattr('attention.agents.terminals.os.getpgid',lambda pid:pid)
+    monkeypatch.setattr(host.terminals,'_finish',lambda *args:pytest.fail('Unstopped process falsely finished'))
+    try:
+        with pytest.raises(PermissionError):host.terminals.close_now()
+        assert terminal.process is not None
+    finally:host.terminals.terminals.clear();host.store.close()
+
+
+def test_confirmed_shutdown_stops_actual_synthetic_service(case):
+    from test_service_lifecycle import start_service,end_service
+    daemon,process,data=start_service(case)
+    try:
+        assert daemon.stop_confirmed(case.paths,timeout=10)["confirmed"] is True
+        process.communicate(timeout=5)
+        assert process.poll() is not None
+        assert daemon.stop_confirmed(case.paths)["confirmed"] is True
+    finally:
+        if process.poll() is None:end_service(daemon,process,case.paths)
+
+
+def test_stop_intent_survives_rebuild_and_is_not_backed_up(case):
+    host=build_host(case.paths,RuntimeSettings())
+    from attention.lifecycle import stop_work
+    asyncio.run(stop_work(host));host.store.close()
+    again=build_host(case.paths,RuntimeSettings())
+    try:assert stopped(again) and asyncio.run(again.tick())['waiting']=='user_stopped'
+    finally:again.store.close()

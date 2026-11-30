@@ -1,0 +1,80 @@
+"""Where Attention is published, and the once-a-day "is there a newer version?" check.
+
+The check asks GitHub for the latest release's version number only: no account, no data about the user or their
+work is sent. It never installs anything; the user updates with `attention update` (or the DMG). It is skipped until
+REPOSITORY is filled in, and the user can turn it off.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import re
+import urllib.request
+
+from attention import __version__
+
+# "owner/name" of the public GitHub repository. Empty until the project is published (see RELEASING.md).
+REPOSITORY = ""
+CHECK_EVERY = timedelta(hours=24)
+
+
+def parse(version: str):
+    match = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", version or "")
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def latest_release(repository: str = REPOSITORY, opener=urllib.request.urlopen) -> dict | None:
+    if not repository:
+        return None
+    request = urllib.request.Request(f"https://api.github.com/repos/{repository}/releases/latest",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "Attention-update-check"})
+    with opener(request, timeout=8) as response:
+        body = json.load(response)
+    return {"version": str(body.get("tag_name", "")).lstrip("v"), "url": body.get("html_url"),
+            "notes": (body.get("body") or "")[:2000]}
+
+
+class UpdateCheck:
+    def __init__(self, store, clock, fetch=latest_release):
+        self.store, self.clock, self.fetch = store, clock, fetch
+
+    def _setting(self, key):
+        with self.store.transaction() as connection:
+            row = connection.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _save(self, key, value):
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                               (key, json.dumps(value)))
+
+    def enabled(self) -> bool:
+        return self._setting("update_check_enabled") is not False
+
+    def set_enabled(self, value: bool) -> None:
+        self._save("update_check_enabled", bool(value))
+
+    def due(self) -> bool:
+        last = self._setting("update_check") or {}
+        if not self.enabled() or not REPOSITORY:
+            return False
+        try:
+            return self.clock.now() - datetime.fromisoformat(last["checked_at"]) >= CHECK_EVERY
+        except (KeyError, ValueError, TypeError):
+            return True
+
+    def run(self) -> None:
+        """Called from a worker thread when due; network errors just wait for the next day."""
+        try:
+            found, error = self.fetch(), None
+        except Exception:  # offline, rate limited, repository renamed: try again tomorrow
+            found, error = None, True
+        self._save("update_check", {"checked_at": self.clock.now().isoformat(), **(found or {}), **({"error": True} if error else {})})
+
+    def state(self) -> dict:
+        last = self._setting("update_check") or {}
+        latest = last.get("version")
+        newer = bool(latest and parse(latest) and parse(__version__) and parse(latest) > parse(__version__))
+        return {"current": __version__, "latest": latest if newer else None, "url": last.get("url") if newer else None,
+                "enabled": self.enabled(), "published": bool(REPOSITORY), "checked_at": last.get("checked_at"),
+                "error": bool(last.get("error"))}

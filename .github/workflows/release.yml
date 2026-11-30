@@ -1,0 +1,100 @@
+# Push a tag like v0.2.0 to publish a release: tests, an app for each Mac chip, a DMG, checksums, and (if the
+# NPM_TOKEN secret is set) the `attention` installer on npm. See RELEASING.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-14   # Apple silicon
+            arch: arm64
+          - runner: macos-13   # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.8"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check the tag matches the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "__version__ = \"$version\"" src/attention/__init__.py || { echo "src/attention/__init__.py is not $version"; exit 1; }
+          grep -q "\"version\": \"$version\"" packaging/npm/package.json || { echo "packaging/npm/package.json is not $version"; exit 1; }
+      - name: Point the update check at this repository
+        run: |
+          sed -i '' "s|^REPOSITORY = \"\"|REPOSITORY = \"${GITHUB_REPOSITORY}\"|" src/attention/release.py
+          node -e "const f='packaging/npm/package.json';const p=require('./'+f);p.attention.repository=process.env.GITHUB_REPOSITORY;require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\\n')"
+      - name: Install
+        run: python -m pip install -r requirements-build.txt && python -m pip install --no-deps -e .
+      - name: Test
+        run: python -m pytest -q
+      - name: Build the app
+        run: python scripts/build_app.py --output dist/Attention.app
+      - name: Verify newly built package
+        run: python scripts/verify.py --bundle dist/Attention.app
+      - name: Package zip and DMG
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cd dist
+          ditto -c -k --keepParent Attention.app "Attention-$version-macos-${{ matrix.arch }}.zip"
+          mkdir dmg && cp -R Attention.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname Attention -srcfolder dmg -ov -format UDZO "Attention-$version-macos-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attention-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.dmg
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+      - name: Independently sign release manifest
+        env:
+          ATTENTION_RELEASE_PRIVATE_KEY: ${{ secrets.ATTENTION_RELEASE_PRIVATE_KEY }}
+          ATTENTION_RELEASE_KEY_ID: ${{ vars.ATTENTION_RELEASE_KEY_ID }}
+        run: |
+          test -n "$ATTENTION_RELEASE_PRIVATE_KEY" && test -n "$ATTENTION_RELEASE_KEY_ID" || { printf 'Release signing is not configured; refusing publication.\n'; exit 1; }
+          keyfile="$(mktemp)"
+          chmod 600 "$keyfile"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$ATTENTION_RELEASE_PRIVATE_KEY" > "$keyfile"
+          node scripts/sign_release.js --directory out --version "${GITHUB_REF_NAME#v}" --key-id "$ATTENTION_RELEASE_KEY_ID" --private-key "$keyfile"
+          node -e "const fs=require('fs'),v=require('./packaging/npm/bin/release-verifier');v.verifyManifest(fs.readFileSync('out/release-manifest.json'),fs.readFileSync('out/release-manifest.sig'),require('./packaging/npm/release-trust.json'),{version:process.env.GITHUB_REF_NAME})"
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "Attention ${GITHUB_REF_NAME#v}" --generate-notes
+      - name: Publish the installer to npm
+        if: ${{ env.NPM_TOKEN != '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          cd packaging/npm
+          node -e "const f='package.json';const p=require('./'+f);p.attention.repository=process.env.GITHUB_REPOSITORY;require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+          cp ../../README.md README.md
+          npm publish --access public

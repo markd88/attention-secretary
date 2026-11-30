@@ -1,0 +1,31 @@
+{
+  "name": "attention-secretary",
+  "version": "0.1.0",
+  "description": "Attention: a personal secretary for macOS that runs on your own Claude Code. Installs and updates the Attention app.",
+  "license": "MIT",
+  "bin": {
+    "attention": "bin/attention.js"
+  },
+  "files": [
+    "bin/attention.js",
+    "bin/release-verifier.js",
+    "release-trust.json",
+    "README.md"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "secretary",
+    "macos",
+    "productivity"
+  ],
+  "attention": {
+    "repository": ""
+  }
+}

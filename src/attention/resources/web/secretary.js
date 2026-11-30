@@ -1,0 +1,1240 @@
+"use strict";
+// The local capability remains in memory and never enters URLs or browser storage.
+(() => {
+  const $ = id => document.getElementById(id);
+  let capability = null, fresh = false, refreshing = false, status = null, office = null;
+  let selectedPage = "today", searchTimer = null;
+  const signatures = new Map();
+  // Interface language. Chinese is the source text; window.ATTENTION_STRINGS (strings.js) maps it for other languages.
+  let lang = document.documentElement.lang.startsWith("en") ? "en" : "zh";
+  function t(text, values) {
+    const table = (window.ATTENTION_STRINGS || {})[lang] || {};
+    const out = table[text] ?? text;
+    return values ? out.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match) : out;
+  }
+  const localized = map => new Proxy(map, {get: (target, key) => typeof target[key] === "string" ? t(target[key]) : target[key]});
+  const locale = () => lang === "en" ? "en-US" : "zh-CN";
+  // The page's own fixed text, recorded once before anything is rendered, so switching language never touches the
+  // user's task titles or the secretary's words.
+  const staticText = [], staticAttrs = [];
+  function recordStatic() {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for(let text = walker.nextNode(); text; text = walker.nextNode()) if(/[\u4e00-\u9fff]/.test(text.nodeValue)) staticText.push([text, text.nodeValue]);
+    document.querySelectorAll("[placeholder],[aria-label],[title]").forEach(el => ["placeholder","aria-label","title"].forEach(name => {
+      const value = el.getAttribute(name); if(value && /[\u4e00-\u9fff]/.test(value)) staticAttrs.push([el, name, value]);
+    }));
+    staticText.push([document.querySelector("title").firstChild, document.title]);
+  }
+  function translateStatic() {
+    staticText.forEach(([text, source]) => { const key = source.trim(); text.nodeValue = source.replace(key, t(key)); });
+    staticAttrs.forEach(([el, name, source]) => el.setAttribute(name, t(source)));
+    document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+  }
+  function applyLanguage(next) {
+    if(next === lang || !["zh","en"].includes(next)) return;
+    lang = next; translateStatic(); signatures.clear();
+    if($("language")) $("language").value = lang;
+    if(status && office) { render(); renderServiceNotice(); }
+    if(selectedPage === "settings") loadKit();
+    renderCommunity();
+  }
+  const stages = localized({exploring:"探索中",planned:"待推进",in_progress:"推进中",waiting:"等待中",result_ready:"结果就绪",completed:"已完成",accepted:"已接受",cancelled:"已取消",registered:"已登记",running:"执行中",idle:"本轮已结束",blocked:"有阻塞",waiting_user:"等待决策",stopped:"已停止跟进"});
+  const kinds = localized({idea:"想法",task:"事项",project:"项目",information:"信息"});
+  const offlineReasons = localized({unconfigured:"未配置模型",disabled:"模型未启用",network:"网络不可用",model:"模型不可用"});
+  const node = (tag, value, cls) => { const el = document.createElement(tag); if(value !== undefined) el.textContent = String(value); if(cls) el.className = cls; return el; };
+  const empty = (root, value) => root.append(node("p", value, "empty"));
+  const announce = value => { $("notice").textContent = value || ""; $("notice").hidden = !value; };
+  const when = value => value ? new Date(value).toLocaleString(locale(),{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : t("尚未同步");
+  const button = (title, action, write=false) => {
+    const el = node("button",title); el.type = "button";
+    if(write) { el.dataset.write = ""; el.disabled = !fresh; }
+    el.addEventListener("click",async () => { el.disabled = true; try { await action(); } catch(error) { announce(error.message); } finally { el.disabled = write && !fresh; } });
+    return el;
+  };
+  function renderOnce(id, value, render) {
+    const signature = JSON.stringify(value);
+    if(signatures.get(id) === signature) return;
+    signatures.set(id,signature); $(id).replaceChildren();
+    // A failed render must not be remembered as done, or the section stays blank until the data changes.
+    try { render($(id),value); } catch(error) { signatures.delete(id); throw error; }
+  }
+  async function api(path, body) {
+    if(!capability) throw new Error(t("请从 Mac 应用打开工作窗口，建立本地连接。"));
+    const response = await fetch(path,{
+      method:body === undefined ? "GET" : "POST", cache:"no-store",
+      headers:{Authorization:`Bearer ${capability}`,...(body === undefined ? {} : {"Content-Type":"application/json"})},
+      ...(body === undefined ? {} : {body:JSON.stringify(body)})
+    });
+    if(!response.ok) {
+      let detail = "";
+      try { const data = await response.json(); if(typeof data.detail === "string") detail = data.detail; } catch {}
+      let reason = null;
+      if(response.status === 503) { try { reason = (await response.clone().json()).detail?.reason; } catch {} }
+      if(reason) throw new Error(t("秘书离线：{reason}。消息没有发出，内容保留在输入框里，恢复后再发送。",{reason: offlineReasons[reason] || t("暂不可用")}));
+      const error = new Error(response.status === 401 || response.status === 403 ? t("本地连接或授权已失效，请重新打开窗口。") : response.status === 409 ? t("记录或授权已变化，请刷新后重试。") + detail : t("操作未成功（{code}）。",{code: response.status}) + detail);
+      error.status = response.status; error.detail = detail;   // the server's own words, for callers that show them as-is
+      throw error;
+    }
+    return response;
+  }
+  const json = async (path, body) => (await api(path,body)).json();
+  function showPage(name) {
+    if(!["today","terminal","work","settings","about"].includes(name)) name = "today";
+    selectedPage = name;
+    document.querySelectorAll(".page").forEach(el => el.hidden = el.id !== name);
+    document.querySelectorAll("[data-page]").forEach(el => {
+      if(el.dataset.page === name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");
+    });
+    if(name === "about" && capability) loadCommunity();
+    window.scrollTo({top:0,behavior:"instant"});
+    // Open the terminal right away instead of waiting for the next 5-second refresh; keep an open one alive.
+    if(name === "terminal" && capability) {
+      if(term.xterm) requestAnimationFrame(() => { try { term.fit.fit(); } catch {} term.xterm.focus(); });
+      else refreshTerminals();
+    }
+  }
+  // Today's list. Each entry comes from an item. A circle in front opens three choices: done (completes the
+  // item), made progress (with an optional note) and not today. Done and in-progress entries stay, dimmed, at the
+  // bottom; not-today ones leave, with a few seconds to undo, and wait in "今天不做的" at the end to be put back.
+  const todayUndo = {item:null, timer:null};
+  async function markToday(entry, state, note="") {
+    const result = await json("/v1/home/today",{item_id:entry.item_id,text:entry.text,state,note});
+    office.today_marks = result.marks; signatures.delete("today-items"); renderToday();
+  }
+  function renderToday() {
+    const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
+    const shown = (office.home.today || []).map(entry => known.find(item => item.id === entry.item_id)).filter(Boolean).map(item => [item.id,item.title,item.next_action,item.stage]);
+    renderOnce("today-items",{today:office.home.today,marks:office.today_marks || {},undo:todayUndo.item,lang,shown},
+      (root,value) => summaryEntries(root,value,t("今天的安排还没有形成。比如：把我今天要做的整理一下，按优先级排出来。")));
+  }
+  function summaryEntries(root, value, fallback) {
+    const marks = value.marks || {};
+    // Each entry is an item: show the item's own title and, under it, its next step.
+    const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
+    const itemOf = id => known.find(item => item.id === id);
+    // Entries the secretary has since dropped still show if the user already finished or moved them today.
+    const listed = new Set(value.today.map(entry => entry.item_id));
+    // A task the user deleted leaves today's list at once, without waiting for the secretary to republish it.
+    const present = entry => !office?.items || Boolean(itemOf(entry.item_id));
+    const entries = [...value.today, ...Object.entries(marks).filter(([id,mark]) => !listed.has(id) && mark.text)
+      .map(([item_id,mark]) => ({item_id,text:mark.text}))].filter(present);
+    const open = entries.filter(entry => !marks[entry.item_id]);
+    const handled = entries.filter(entry => ["done","progress"].includes(marks[entry.item_id]?.state));
+    const skipped = entries.filter(entry => marks[entry.item_id]?.state === "skip");
+    if(!entries.length) empty(root,fallback);
+    const row = entry => {
+      const mark = marks[entry.item_id], line = node("div","","record today-row" + (mark ? " today-" + mark.state : ""));
+      const circle = node("button",mark?.state === "done" ? "✓" : mark?.state === "progress" ? "◐" : "","today-check"); circle.type = "button";
+      circle.setAttribute("aria-label",mark ? t("撤销") : t("标记这件事"));
+      const item = itemOf(entry.item_id), title = item?.title || entry.text;
+      entry = {...entry, text: title};
+      const text = node("button",title,"today-text"); text.type = "button";
+      text.addEventListener("click",() => openItem(entry.item_id));
+      line.append(circle,text);
+      if(mark?.state === "progress") {
+        line.append(node("span",t("做了一部分"),"today-tag"));
+        // Saying how far it got is for the secretary, which can ask back; otherwise it asks once in the evening.
+        const tell = node("button",t("跟秘书说说"),"link-button today-tell"); tell.type = "button";
+        tell.addEventListener("click",() => { openTerminal("secretary");
+          inputs.append("secretary","\x1b[200~"+t("关于「{title}」：今天做了",{title})+"\x1b[201~"); });
+        line.append(tell);
+      }
+      const wrap = node("div","","today-entry"); wrap.append(line);
+      if(item?.next_action && mark?.state !== "done") {
+        // One line only, cut with an ellipsis; the whole next step shows on hover.
+        const next = node("p","","today-next"); next.title = item.next_action;
+        next.append(inlineMarkdown(t("下一步：{text}",{text:item.next_action}))); copyableInline(next); wrap.append(next);
+      }
+      circle.addEventListener("click",async () => {
+        if(mark) { try { await markToday(entry,"clear"); } catch(error) { announce(error.message); } return; }
+        const open = wrap.querySelector(".today-choices");
+        if(open) { open.remove(); return; }
+        const choices = node("div","","today-choices");
+        const choose = (label,state) => { const b = node("button",t(label)); b.type = "button";
+          b.addEventListener("click",async () => {
+            try {
+              if(state === "skip") { todayUndo.item = entry.item_id; clearTimeout(todayUndo.timer);
+                todayUndo.timer = setTimeout(() => { todayUndo.item = null; signatures.delete("today-items"); renderToday(); },5000); }
+              await markToday(entry,state);
+            } catch(error) { announce(error.message); }
+          }); return b; };
+        choices.append(choose("做完了","done"),choose("做了一部分","progress"),choose("今天不做","skip"));
+        wrap.append(choices);
+      });
+      return wrap;
+    };
+    open.forEach(entry => root.append(row(entry)));
+    handled.forEach(entry => root.append(row(entry)));
+    // Just skipped: a few seconds to take it back right here.
+    const recent = skipped.find(entry => entry.item_id === value.undo);
+    if(recent) {
+      const line = node("div","","record today-row today-undo");
+      line.append(node("span",t("已移出今天：{text}",{text:recent.text})));
+      const back = node("button",t("撤销"),"link-button"); back.type = "button";
+      back.addEventListener("click",async () => { todayUndo.item = null; try { await markToday(recent,"clear"); } catch(error) { announce(error.message); } });
+      line.append(back); root.append(line);
+    }
+    const later = skipped.filter(entry => entry.item_id !== value.undo);
+    if(later.length) {
+      const box = node("details","","today-skipped"); box.append(node("summary",t("今天不做的 {n} 条",{n:later.length})));
+      later.forEach(entry => {
+        const line = node("div","","today-skipped-row"); line.append(node("span",entry.text));
+        const back = node("button",t("放回今天"),"link-button"); back.type = "button";
+        back.addEventListener("click",async () => { try { await markToday(entry,"clear"); } catch(error) { announce(error.message); } });
+        line.append(back); box.append(line);
+      });
+      root.append(box);
+    }
+  }
+  // Copying commands: the secretary gives one-line commands for the user to paste into a terminal.
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const area = document.createElement("textarea"); area.value = text; area.setAttribute("readonly",""); area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.append(area); area.select(); document.execCommand("copy"); area.remove();
+    }
+    announce(t("已复制")); setTimeout(() => { if($("notice").textContent === t("已复制")) announce(""); }, 1500);
+  }
+  function codeBlock(text) {
+    const wrap = node("div", undefined, "md-code"), pre = document.createElement("pre");
+    pre.append(node("code", text));
+    const copy = node("button",t("复制"),"copy-button"); copy.type = "button"; copy.addEventListener("click",() => copyText(text));
+    wrap.append(pre, copy); return wrap;
+  }
+  function copyableInline(fragment) {
+    // Inline `code` in task text is usually a command or a path: one click copies it.
+    fragment.querySelectorAll?.("code").forEach(code => { code.classList.add("copyable"); code.title = t("点一下复制"); code.addEventListener("click",() => copyText(code.textContent)); });
+    return fragment;
+  }
+  // Markdown for results. Reports can carry text from the web, so nothing in them is ever parsed as HTML:
+  // every element is created here and filled with textContent; only http(s) links become clickable.
+  function inlineMarkdown(text) {
+    const out = document.createDocumentFragment();
+    const pattern = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\s][^*]*?)\*|(^|[^\w])_([^_\s][^_]*?)_(?!\w)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?，。；：！？）])/g;
+    let last = 0, match;
+    const link = (label, href, bare) => {
+      // [查看](attention:artifact/ID): a document saved in Attention, opened in place (the secretary links conclusions this way).
+      const saved = /^attention:artifact\/([A-Za-z0-9._-]{1,200})$/.exec(href);
+      if(saved) { const open = button(label,() => artifact(saved[1])); open.classList.add("link-button","inline-link"); return open; }
+      if(!/^https?:\/\//i.test(href)) return document.createTextNode(label);
+      const a = document.createElement("a"); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.append(bare ? document.createTextNode(label) : inlineMarkdown(label)); return a;  // a bare URL is its own label
+    };
+    while((match = pattern.exec(text))) {
+      let start = match.index;
+      if(match[7] !== undefined) { start += match[7].length; }
+      out.append(document.createTextNode(text.slice(last, start)));
+      if(match[2] !== undefined) out.append(node("code", match[2]));
+      else if(match[3] !== undefined || match[4] !== undefined) { const b = document.createElement("strong"); b.append(inlineMarkdown(match[3] ?? match[4])); out.append(b); }
+      else if(match[5] !== undefined) { const d = document.createElement("del"); d.append(inlineMarkdown(match[5])); out.append(d); }
+      else if(match[6] !== undefined || match[8] !== undefined) { const i = document.createElement("em"); i.append(inlineMarkdown(match[6] ?? match[8])); out.append(i); }
+      else if(match[9] !== undefined) out.append(link(match[9], match[10]));
+      else out.append(link(match[11] ?? match[12], match[11] ?? match[12], true));
+      last = pattern.lastIndex;
+    }
+    out.append(document.createTextNode(text.slice(last)));
+    return out;
+  }
+  function renderMarkdown(source) {
+    const root = document.createDocumentFragment();
+    const lines = source.replace(/\r\n?/g, "\n").split("\n");
+    const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim());
+    const isList = line => /^\s*([-*+]|\d+[.)])\s+/.test(line);
+    let i = 0;
+    while(i < lines.length) {
+      const line = lines[i];
+      if(!line.trim()) { i++; continue; }
+      const fence = line.match(/^\s*(```|~~~)/);
+      if(fence) {
+        const body = []; i++;
+        while(i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+        i++; root.append(codeBlock(body.join("\n"))); continue;
+      }
+      const heading = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if(heading) { const h = document.createElement("h" + Math.min(6, heading[1].length + 1)); h.append(inlineMarkdown(heading[2])); root.append(h); i++; continue; }
+      if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { root.append(document.createElement("hr")); i++; continue; }
+      if(/^\s*>/.test(line)) {
+        const body = [];
+        while(i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
+        const quote = document.createElement("blockquote"); quote.append(renderMarkdown(body.join("\n"))); root.append(quote); continue;
+      }
+      if(line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+        const table = document.createElement("table"), head = document.createElement("tr");
+        cells(line).forEach(cell => { const th = document.createElement("th"); th.append(inlineMarkdown(cell)); head.append(th); });
+        const thead = document.createElement("thead"); thead.append(head); table.append(thead);
+        const tbody = document.createElement("tbody"); i += 2;
+        while(i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+          const row = document.createElement("tr");
+          cells(lines[i++]).forEach(cell => { const td = document.createElement("td"); td.append(inlineMarkdown(cell)); row.append(td); });
+          tbody.append(row);
+        }
+        table.append(tbody); const wrap = node("div", undefined, "md-table"); wrap.append(table); root.append(wrap); continue;
+      }
+      if(isList(line)) {
+        // Collect the whole list (items plus indented continuation lines), then build it with nesting by indent.
+        const items = [];
+        while(i < lines.length && (isList(lines[i]) || (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length))) {
+          const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+          if(m) items.push({indent: m[1].replace(/\t/g, "    ").length, ordered: /\d/.test(m[2]), text: m[3]});
+          else items[items.length - 1].text += " " + lines[i].trim();
+          i++;
+        }
+        const build = (start, indent) => {
+          const list = document.createElement(items[start].ordered ? "ol" : "ul");
+          let k = start;
+          while(k < items.length && items[k].indent >= indent) {
+            if(items[k].indent > indent && list.lastChild) {
+              const [child, next] = build(k, items[k].indent); list.lastChild.append(child); k = next; continue;
+            }
+            const li = document.createElement("li");
+            const task = items[k].text.match(/^\[([ xX])\]\s+(.*)$/);
+            if(task) { li.append(node("span", task[1].trim() ? "☑ " : "☐ ")); li.append(inlineMarkdown(task[2])); }
+            else li.append(inlineMarkdown(items[k].text));
+            list.append(li); k++;
+          }
+          return [list, k];
+        };
+        let k = 0;
+        while(k < items.length) { const [list, next] = build(k, items[k].indent); root.append(list); k = next; }
+        continue;
+      }
+      const body = [];
+      while(i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>)/.test(lines[i]) && !isList(lines[i])) body.push(lines[i++].trim());
+      const para = document.createElement("p");
+      body.forEach((text, index) => { if(index) para.append(document.createElement("br")); para.append(inlineMarkdown(text)); });
+      root.append(para);
+    }
+    return root;
+  }
+  async function artifact(ident) {
+    const text = await (await api(`/v1/artifacts/${encodeURIComponent(ident)}`)).text();
+    $("artifact-content").replaceChildren(renderMarkdown(text));
+    if(!$("artifact-dialog").open) $("artifact-dialog").showModal();
+  }
+  function renderDecisions(root, values) {
+    if(!values.length) empty(root,t("目前没有需要你拍板的事项。秘书会继续处理其他工作。"));
+    values.forEach(decision => {
+      if(decision.result) {
+        // A result ready for the user: the title, the secretary's one-line conclusion, and a way in.
+        const card = node("div","","decision decision-result");
+        card.append(node("h3",decision.title));
+        if(decision.next_action) { const text = node("p"); text.append(inlineMarkdown(decision.next_action)); card.append(text); }
+        card.append(button(t("去看看"),() => openItem(decision.item_id)));
+        root.append(card); return;
+      }
+      const card = node("form","","decision"), proposal = decision.proposal || {};
+      // Which task this is about, when it is about one; a click opens it.
+      const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
+      const task = decision.item_id && known.find(item => item.id === decision.item_id);
+      if(task) { const link = button(task.title,() => openItem(task.id)); link.classList.add("decision-task"); card.append(link); }
+      card.append(node("h3",decision.question));
+      if(proposal.recommendation) card.append(node("p",proposal.recommendation));
+      const send = async answer => { await json(`/v1/decisions/${encodeURIComponent(decision.decision_id)}/resolve`,{answer,payload_hash:decision.payload_hash}); await refresh(); };
+      if(proposal.kind === "goal_activation") {
+        const details = document.createElement("details"); details.append(node("summary",t("查看具体内容")),node("pre",JSON.stringify(proposal,null,2))); card.append(details);
+        card.append(button(t("确认这项操作"),() => send({approved:true}),true),button(t("暂不执行"),() => send({approved:false}),true));
+      } else if(proposal.reason === "terminal_delivery_uncertain") {
+        card.append(node("p",t("消息可能已执行，请先核对当前状态；继续不会撤回已有改动。")));
+        card.append(button(t("核对后继续"),()=>send({approved:true}),true),button(t("不再重发"),()=>send({approved:false}),true));
+      } else {
+        const input = document.createElement("textarea"); input.rows = 2; input.required = true; input.setAttribute("aria-label",t("你的决定"));
+        const submit = node("button",t("告诉秘书")); submit.type = "submit"; submit.dataset.write = "";
+        card.append(input,submit);
+        card.addEventListener("submit",async event => {
+          event.preventDefault(); if(!fresh || !input.value.trim()) return;
+          submit.disabled = true;
+          try { await send({text:input.value}); } catch(error) { announce(error.message); } finally { submit.disabled = !fresh; }
+        });
+      }
+      root.append(card);
+    });
+  }
+  const CLOSED = ["completed","cancelled"];
+  // Display only four states; the secretary keeps the finer stages internally.
+  const DISPLAY = {exploring:"todo",planned:"todo",in_progress:"doing",waiting:"others",result_ready:"you"};
+  const DISPLAY_LABEL = localized({todo:"未开始",doing:"进行中",others:"等别人",you:"等你"});
+  const displayLabel = stage => DISPLAY_LABEL[DISPLAY[stage]] || "";
+  const STAGE_ORDER = ["result_ready","in_progress","waiting","planned","exploring","completed","cancelled"];
+  const short = value => new Date(value + "T00:00:00").toLocaleDateString(locale(),{month:"numeric",day:"numeric"});
+  function openableExecution(entry) {
+    if(!entry || entry.state!=="single" || !Array.isArray(entry.entries)) return null;
+    return entry.entries.find(value => value.can_open) || null;
+  }
+  function renderExecutionShortcut(root, item) {
+    const entry = openableExecution(item.execution_entry);
+    if(!entry) return;
+    const quick = button(t("打开执行"),() => openExecutionTerminal(entry.execution_id));
+    quick.classList.add("link-button","work-open");
+    root.append(quick);
+  }
+  // While the secretary works on an item on its own, the label says so; the stage itself doesn't change.
+  function statusTag(item, initiative) {
+    if(initiative) return node("span",initiative.state === "queued" ? t("秘书排队调研") : t("秘书调研中"),"tag status-secretary");
+    return DISPLAY[item.stage] ? node("span",displayLabel(item.stage),`tag status-${DISPLAY[item.stage]}`) : null;
+  }
+  // Turn a ledger deadline into a concrete date when its event date is known; otherwise explain it in words.
+  function deadlineOf(item) {
+    const deadline = item.deadline;
+    if(!deadline) return null;
+    const hard = deadline.strength === "hard" ? t("硬截止") : deadline.strength === "inferred" ? t("推断截止") : t("截止");
+    if(deadline.kind === "fixed" && deadline.on) return {date:deadline.on,text:`${hard} ${short(deadline.on)}`};
+    if(deadline.kind === "relative") {
+      const event = (office.events || []).find(value => value.id === deadline.event_id);
+      const name = event ? event.title : t("某个事件");
+      const unit = deadline.unit === "business_days" ? t("个工作日") : t("天");
+      if(typeof deadline.offset !== "number") return {date:null,text:t("{name}后，期限待定",{name})};
+      const base = event && (event.occurred_on || event.planned?.start);
+      if(base && unit === t("天")) {
+        const date = new Date(base + "T00:00:00"); date.setDate(date.getDate() + deadline.offset);
+        const iso = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
+        return {date:iso,text:t("{hard} {date}（{name}后 {n} 天{planned}）",{hard, date: short(iso), name, n: deadline.offset, planned: event.occurred_on ? "" : t("，按计划日期")})};
+      }
+      return {date:null,text:t("{name}后 {n} {unit}",{name, n: deadline.offset, unit})};
+    }
+    return null;
+  }
+  function daysUntil(iso) { const today = new Date(); today.setHours(0,0,0,0); return Math.round((new Date(iso + "T00:00:00") - today) / 86400000); }
+  function itemRow(item) {
+    const row = node("div","","work-row"), open = node("button","","work-row-main"); open.type = "button";
+    const deadline = deadlineOf(item);
+    const head = node("div","","work-row-head");
+    head.append(node("span",item.title,"work-title"));
+    const tag = statusTag(item, item.execution_entry?.initiative); if(tag) head.append(tag);
+    open.append(head);
+    const meta = node("div","","work-meta");
+    if(deadline) { const left = deadline.date ? daysUntil(deadline.date) : null; meta.append(node("span",deadline.text,left !== null && left <= 7 && !CLOSED.includes(item.stage) ? "deadline soon" : "deadline")); }
+    if(item.next_action) meta.append(node("span",t("下一步：{text}",{text: item.next_action}),"next"));
+    if(meta.childNodes.length) open.append(meta);
+    open.addEventListener("click",() => openItem(item.id));
+    row.append(open);
+    renderExecutionShortcut(row,item);
+    return row;
+  }
+  function renderItems(root, values) {
+    const visible = values;  // every item; finished and cancelled ones sort to the end of their group
+    if(!visible.length) { empty(root,t("还没有匹配的事项。比如：帮我记一件事：周五前给王琳回邮件。")); return; }
+    const streams = new Map((office.workstreams || []).map(value => [value.id,value]));
+    const groups = new Map();
+    visible.forEach(item => {
+      const key = streams.has(item.project_id) ? item.project_id : "__loose__";
+      if(!groups.has(key)) groups.set(key,[]); groups.get(key).push(item);
+    });
+    const order = [...(office.workstreams || []).map(value => value.id),"__loose__"].filter(key => groups.has(key));
+    order.forEach(key => {
+      const items = groups.get(key).sort((a,b) => {
+        const stage = STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage);
+        if(stage) return stage;
+        const da = deadlineOf(a)?.date || "9999", db = deadlineOf(b)?.date || "9999";
+        return da.localeCompare(db) || a.title.localeCompare(b.title);
+      });
+      const group = node("section","","panel work-group");
+      group.append(node("h2",key === "__loose__" ? t("新事项与想法") : streams.get(key).title));
+      items.forEach(item => group.append(itemRow(item)));
+      root.append(group);
+    });
+  }
+  let updateNote = "";  // the result of the last t("检查更新") click
+  function renderVersion(service) {
+    $("app-version").textContent = t("版本 {v}",{v: service.version || "—"});
+    const update = service.update || {}, line = $("update-line"), key = JSON.stringify([lang, update.latest, update.enabled, update.published, updateNote]);
+    if(line.dataset.key !== key) {
+      line.dataset.key = key; line.replaceChildren();
+      if(update.latest) {
+        const p = node("p","","update-available"); p.append(node("strong",t("有新版本 {v}。",{v: update.latest})));
+        if(update.url) { const a = document.createElement("a"); a.href = update.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = t("下载新版本"); p.append(a, document.createTextNode(t("，或者"))); }
+        p.append(document.createTextNode(t("在终端运行 "))); p.append(inlineMarkdown("`attention update`")); p.append(document.createTextNode(t("。你的数据会保留。")));
+        copyableInline(p); line.append(p);
+        if(window.webkit?.messageHandlers?.updateApp)line.append(button(t("更新 Attention"),()=>window.webkit.messageHandlers.updateApp.postMessage(update.latest),true));
+      } else if(updateNote) line.append(node("p",t(updateNote,{v: update.current}),"subtle"));
+    }
+    const box = $("update-check");
+    box.checked = update.enabled !== false; box.closest("label").hidden = !update.published;
+  }
+  $("check-update").addEventListener("click",async () => {
+    const button = $("check-update"); button.disabled = true; button.textContent = t("正在检查…");
+    try {
+      const state = await json("/v1/updates/check",{});
+      status.service.update = state;
+      updateNote = !state.published ? "这个版本还没有设置发布地址，暂时没法检查更新。"
+        : state.latest ? "" : state.error ? "没连上 GitHub，稍后再试。" : "已经是最新版本（{v}）。";
+      renderVersion(status.service);
+    } catch(error) { announce(error.message); }
+    finally { button.textContent = t("检查更新"); button.disabled = !fresh; }
+  });
+  // When the user's Claude can't run the secretary: what is wrong, how to fix it, and a way to check again.
+  // Welcome screen. Steps 1-2 (working folder, background service) run in the Mac app before this page exists;
+  // this page continues at step 3. It also shows up later whenever the user's Claude can't run the secretary.
+  const WELCOME_STEPS = localized(["准备工作目录…","正在启动本地后台…","正在找你的 Claude Code…","正在检查版本和登录…","正在试着调用一次模型…","正在叫醒秘书…"]);
+  const STEP_OF_CHECK = {installed: 3, version: 4, login: 4, expiry: 4, model: 5};
+  const FAIL_TITLE = localized({installed: "没找到 Claude Code", version: "Claude Code 版本太旧", login: "Claude Code 还没登录", expiry: "登录已经过期", model: "没能调用模型"});
+  const EXAMPLES = localized(["帮我记一件事：周五前给王琳回邮件", "把我今天要做的整理一下，按优先级排出来", "这个任务在 ~/code/shop-app 里做"]);
+  const welcome = {mode: null, dismissed: null};   // mode: running | failed | trust | login | ready
+  let toolChecking = false;   // Settings › AI 工具: a switch is being checked
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function welcomeShow() { const root = $("welcome"); root.hidden = false; root.classList.remove("leaving"); }
+  function welcomeHide() {
+    const root = $("welcome"); if(root.hidden) return;
+    root.classList.add("leaving"); setTimeout(() => { root.hidden = true; root.classList.remove("leaving"); }, 350);
+  }
+  function welcomeStep(n, text, failed=false) {
+    $("welcome").classList.toggle("failed", failed);
+    $("welcome-fill").style.width = `${Math.round(n / 6 * 100)}%`;
+    const step = $("welcome-step"); step.replaceChildren();
+    if(n) step.append(node("span", `${n}/6`, "welcome-count"));
+    step.append(document.createTextNode(text));
+    $("welcome-detail").replaceChildren(); $("welcome-actions").replaceChildren();
+  }
+  function welcomeAction(label, action, quiet=false) {
+    const el = node("button", label, quiet ? "link-button" : "primary-dark"); el.type = "button";
+    el.addEventListener("click", action); $("welcome-actions").append(el); return el;
+  }
+  function failedCheck(report) { return (report?.checks || []).find(check => !check.ok); }
+  function welcomeFail(report) {
+    const check = failedCheck(report), n = check ? (STEP_OF_CHECK[check.id] || 6) : 6;
+    welcome.mode = "failed"; welcomeShow();
+    welcomeStep(n, check ? t(FAIL_TITLE[check.id] || "检查没有通过。") : t("{name}没能启动",{name: office?.secretary_name || t("秘书")}), true);
+    const detail = $("welcome-detail");
+    const why = node("p"); why.append(inlineMarkdown(report?.summary || t("检查没有通过。"))); detail.append(why);
+    if(report?.fix) { const fix = node("p"); fix.append(node("strong", t("怎么解决：")), inlineMarkdown(report.fix)); detail.append(fix); }
+    copyableInline(detail);
+    welcomeAction(t("重新检查"), () => runWelcome());
+    if(status?.service?.onboarded) welcomeAction(t("先看看"), () => { welcome.dismissed = report?.checked_at || "x"; welcome.mode = null; welcomeHide(); }, true);
+  }
+  function welcomeTrust() {
+    welcome.mode = "trust"; welcomeShow();
+    welcomeStep(6, t("需要你确认一次"));
+    $("welcome-detail").append(node("p", t("到「{name}」页面，在终端里选 “Yes, I trust this folder”，按回车。之后不用再确认。",{name: office?.secretary_name || t("秘书")})));
+    welcomeAction(t("去确认"), () => { welcome.mode = "confirming"; welcomeHide(); openTerminal("secretary"); });
+  }
+  function welcomeLogin(tool) {
+    const name = tool === "codex" ? "Codex" : "Claude Code";
+    welcome.mode = "login"; welcomeShow();
+    welcomeStep(6, t("需要先登录 {tool}",{tool: name}));
+    $("welcome-detail").append(node("p", t("到「{name}」页面，在终端里按提示登录 {tool}。登录好之后秘书会自己接着干活。",{name: office?.secretary_name || t("秘书"), tool: name})));
+    welcomeAction(t("去登录"), () => { welcome.mode = "confirming"; welcomeHide(); openTerminal("secretary"); });
+  }
+  function welcomeReady() {
+    welcome.mode = "ready"; welcomeShow();
+    welcomeStep(6, t("准备好了"));
+    $("welcome-fill").style.width = "100%";
+    const detail = $("welcome-detail");
+    detail.append(node("p", t("现在可以直接跟秘书说，比如：")));
+    const list = document.createElement("ul");
+    for(let i = 0; i < 3; i++) list.append(node("li", EXAMPLES[i]));
+    detail.append(list);
+    welcomeAction(t("进入"), async () => {
+      try { await json("/v1/onboarding/done",{}); status.service.onboarded = true; } catch(error) { announce(error.message); }
+      welcome.mode = null; welcomeHide(); showPage("terminal");
+    });
+  }
+  // First run: which tool the secretary uses. Both always show; one that isn't on this computer can't be picked.
+  // The one used more recently here is preselected.
+  async function welcomeChooseTool() {
+    const info = await json("/v1/tools");
+    if(info.chosen) return;
+    const NAMES = {claude:"Claude Code", codex:"Codex"};
+    let picked = info.available[info.recent] ? info.recent : ["claude","codex"].find(tool => info.available[tool]) || null;
+    await new Promise(resolve => {
+      welcomeStep(3, t("你的秘书用哪个？"));
+      const detail = $("welcome-detail"), choices = node("div","","tool-choices");
+      ["claude","codex"].forEach(tool => {
+        const card = node("button","","tool-choice"); card.type = "button";
+        card.append(node("strong",NAMES[tool]), node("span",info.available[tool] ? t("已检测到") : t("没检测到"),"tool-state"));
+        card.disabled = !info.available[tool];
+        card.setAttribute("aria-pressed", String(tool === picked));
+        card.addEventListener("click",() => { picked = tool; choices.querySelectorAll(".tool-choice").forEach(other => other.setAttribute("aria-pressed", String(other === card))); });
+        choices.append(card);
+      });
+      detail.append(choices);
+      if(!picked) {
+        const fix = node("p"); fix.append(inlineMarkdown(t("这台电脑上还没有可用的 Claude Code 或 Codex。在终端装好其中一个并登录，然后点「重新检查」。")));
+        detail.append(fix);
+        welcomeAction(t("重新检查"), () => resolve(welcomeChooseTool()));
+        return;
+      }
+      detail.append(node("p",t("之后可以在设置里改"),"subtle"));
+      welcomeAction(t("继续"), async () => { await json("/v1/settings/task-tool",{tool: picked}); resolve(); });
+    });
+  }
+  async function runWelcome() {
+    if(welcome.mode === "running") return;
+    welcome.mode = "running"; welcome.dismissed = null; welcomeShow();
+    try {
+      welcomeStep(2, t(WELCOME_STEPS[1])); await pause(300);
+      if(!status?.service?.onboarded) await welcomeChooseTool();   // first run only; later it's in Settings
+      welcomeStep(3, t(WELCOME_STEPS[2]));
+      const quick = await json("/v1/setup/check",{model: false});
+      await pause(400);
+      const early = failedCheck(quick);
+      if(early && STEP_OF_CHECK[early.id] === 3) return welcomeFail(quick);
+      welcomeStep(4, t(WELCOME_STEPS[3])); await pause(400);
+      if(early) return welcomeFail(quick);
+      welcomeStep(5, t(WELCOME_STEPS[4]));
+      const full = await json("/v1/setup/check",{});
+      if(!full.ok) return welcomeFail(full);
+      welcomeStep(6, t(WELCOME_STEPS[5]));
+      for(let waited = 0; waited < 90000; waited += 1500) {   // the secretary starts within a few seconds
+        const data = await json("/v1/terminals");
+        const secretary = (data.terminals || []).find(tab => tab.key === "secretary");
+        if(secretary?.awaiting_trust) return welcomeTrust();
+        if(secretary?.awaiting_login) return welcomeLogin(secretary.tool);
+        if(secretary?.open && waited >= 4500) return welcomeReady();   // a trust question can take a few seconds to appear
+        await pause(1500);
+      }
+      welcomeFail({summary: t("秘书终端正在启动……"), fix: ""});
+    } catch(error) { welcomeFail({summary: error.message}); }
+  }
+  // Called on every refresh: decide whether the welcome screen should be showing.
+  function renderWelcome(setup, awaitingTrust, awaitingLogin) {
+    if(["running","ready"].includes(welcome.mode)) return;
+    const onboarded = !!status.service.onboarded;
+    if(!onboarded && welcome.mode === null) { runWelcome(); return; }
+    if(welcome.mode === "confirming") {
+      if(!awaitingTrust && !awaitingLogin) { onboarded ? (welcome.mode = null) : welcomeReady(); }
+      return;
+    }
+    if(setup && !setup.ok) {
+      if(welcome.dismissed && welcome.dismissed === setup.checked_at) return;
+      if(welcome.mode !== "failed" || $("welcome").dataset.key !== setup.checked_at) { $("welcome").dataset.key = setup.checked_at || ""; welcomeFail(setup); }
+      return;
+    }
+    if(awaitingTrust && welcome.mode !== "trust") { if(!welcome.dismissed) welcomeTrust(); return; }
+    if(awaitingLogin && !awaitingTrust && welcome.mode !== "login") { if(!welcome.dismissed) welcomeLogin(awaitingLogin); return; }
+    if(!awaitingTrust && !awaitingLogin && ["failed","trust","login"].includes(welcome.mode)) { welcome.mode = null; welcomeHide(); }
+  }
+  function render() {
+    $("today-date").textContent = new Intl.DateTimeFormat(locale(),{dateStyle:"full"}).format(new Date());
+    const model = status.service.model_state;
+    const badge = $("service-state");
+    const availability = status.service.availability;
+    renderVersion(status.service);
+    const setup = status.service.setup;
+    renderWelcome(setup, status.service.awaiting_trust, status.service.awaiting_login);
+    if(setup && !setup.ok) {
+      badge.textContent = t("{name}没能启动",{name: office.secretary_name || t("秘书")}); badge.dataset.state = "offline";
+    } else if(availability && !availability.online) {
+      badge.textContent = t("{name}离线 · {reason}",{name: office.secretary_name || t("秘书"), reason: offlineReasons[availability.reason] || t("暂不可用")}); badge.dataset.state = "offline";
+    } else {
+      const working = status.service.activity === "working";
+      const name = office.secretary_name || t("秘书");
+      badge.textContent = t(model === "error" ? "{name}需要检查" : working ? "{name}工作中" : "{name}休息中",{name});
+      badge.dataset.state = model === "error" ? "offline" : working ? "working" : "resting";
+    }
+    $("home-updated").textContent = office.home_updated_at ? t("更新于 {time}",{time: when(office.home_updated_at)}) : t("尚未发布");
+    renderToday();
+    const actions=status.actionable || office.actionable;
+    const decisions=actions ? status.decisions.filter(d=>actions.decisions.some(a=>a.decision_id===d.decision_id)) : status.decisions;
+    // Items whose result waits for the user (等你) belong here too, after the questions; one card per item.
+    const asked=new Set(decisions.map(d=>d.item_id).filter(Boolean));
+    const results=(actions?.results || []).filter(r=>!asked.has(r.item_id)).map(r=>({...r,result:true}));
+    $("decision-count").textContent = decisions.length + results.length;
+    renderOnce("decisions",[...decisions,...results],renderDecisions);
+    syncItemPage(office.items);
+    renderTaskTool();
+    document.querySelectorAll("[data-write]").forEach(el => el.disabled = !fresh || el.hasAttribute("data-builtin"));
+    const name = office.secretary_name || t("秘书");
+    document.querySelector('[data-page="terminal"]').textContent = name;
+    if(document.activeElement !== $("secretary-name") && !$("secretary-name").dataset.edited) $("secretary-name").value = name;
+  }
+  function renderServiceNotice() {
+    announce(status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。") : status.service.model_state === "disabled" ? t("已选择模型，但后台尚未允许调用，秘书离线。") : status.service.model_state === "error" ? t("上一轮执行未完成，已收到的输入和记录都保留着。请查看待决策事项。") : "");
+  }
+  async function refresh() {
+    if(refreshing) return;
+    refreshing = true;
+    try {
+      [status,office] = await Promise.all([json("/v1/status"),json("/v1/secretary")]);
+      fresh = true;
+      if(status.service.language && status.service.language !== lang) applyLanguage(status.service.language);  // changed elsewhere
+      render();
+      refreshTerminals();
+      renderServiceNotice();
+    } catch(error) {
+      fresh = false; $("service-state").textContent = t("秘书离线 · 显示上次记录"); $("service-state").dataset.state = "offline";
+      document.querySelectorAll("[data-write]").forEach(el => el.disabled = true); announce(error.message);
+    } finally { refreshing = false; }
+  }
+  // A task's project folder: one line in its details. Choosing (Finder can make a new folder) or removing saves at once.
+  let taskWorkspacePicker=null;
+  window.ddSetTaskWorkspacePath=(token,path)=>{
+    if(!taskWorkspacePicker || taskWorkspacePicker.token!==token || typeof path!=='string')return;
+    const {save}=taskWorkspacePicker; taskWorkspacePicker=null; save(path);
+  };
+  function renderTaskWorkspace(root,item,workspace) {
+    taskWorkspacePicker=null;  // a picker opened for an earlier view of the task must not save into this one
+    const row=node("div","","detail-folder");
+    row.append(node("span","","detail-folder-icon"));
+    const save=async path=>{
+      try{
+        await json(`/v1/items/${encodeURIComponent(item.id)}/workspace`,{choice:path?'existing':'none',path:path||null,expected_revision:item.revision});
+        await openItem(item.id); await refresh();
+      }catch(error){announce(error.message);}
+    };
+    const choose=()=>{
+      const picker=window.webkit?.messageHandlers?.selectTaskWorkspace;
+      if(picker){const token=crypto.randomUUID();taskWorkspacePicker={token,save};picker.postMessage({mode:'existing',token});return;}
+      const path=window.prompt(t("项目文件夹的完整路径"),item.project_dir||"");
+      if(path && path.trim())save(path.trim());
+    };
+    const controls=node("span","","detail-folder-actions");
+    if(item.project_dir){
+      // Shown short (~/code/shop-app); a click copies the full path.
+      const path=node("code","\u200e"+item.project_dir.replace(/^\/Users\/[^/]+(?=\/|$)/,"~")+"\u200e","copyable");  // keep slashes in place when the start is cut
+      path.title=item.project_dir; path.addEventListener("click",()=>copyText(item.project_dir)); row.append(path);
+      controls.append(button(t("更改"),choose),button(t("移除"),()=>save(null)));
+    }else if(workspace){
+      // No project folder, but the task's session keeps its files (a research document, notes) in its own folder.
+      row.append(node("span",t("在 Attention 工作区"),"subtle"));
+      const reveal=window.webkit?.messageHandlers?.revealWorkspace;
+      if(reveal) controls.append(button(t("在访达中打开"),()=>reveal.postMessage(workspace)));
+      else { const path=node("code","\u200e"+workspace.replace(/^\/Users\/[^/]+(?=\/|$)/,"~")+"\u200e","copyable"); path.title=workspace; path.addEventListener("click",()=>copyText(workspace)); row.append(path); }
+      controls.append(button(t("选择文件夹"),choose));
+    }else{
+      row.append(node("span",t("还没有项目文件夹"),"subtle"));
+      controls.append(button(t("选择文件夹"),choose));
+    }
+    row.append(controls); root.append(row);
+  }
+  // How far away a deadline is, in words; the exact date stays in the tooltip.
+  function deadlineDistance(deadline) {
+    if(!deadline.date) return deadline.text;
+    const today = new Date(); today.setHours(0,0,0,0);
+    const days = Math.round((new Date(deadline.date + "T00:00:00") - today) / 86400000);
+    return days > 1 ? t("还有 {n} 天",{n: days}) : days === 1 ? t("明天截止") : days === 0 ? t("今天截止") : t("已过 {n} 天",{n: -days});
+  }
+  // Task details answer three things only: what it is, what's next, and how to move it. Everything else lives with
+  // the secretary (ask it for history) or in the task's session.
+  async function openItem(ident) {
+    const data = await json(`/v1/items/${encodeURIComponent(ident)}`), item = data.item;
+    $("detail-title").textContent = item.title;
+    const root = $("detail-body"); root.replaceChildren();
+    const open = !CLOSED.includes(item.stage);
+    const meta = node("div","","detail-meta");
+    const initiative = data.execution_entry?.initiative;
+    meta.append(statusTag(item, initiative) || node("span",stages[item.stage] || "","tag"));
+    const deadline = deadlineOf(item);
+    if(deadline) { const due = node("span",deadlineDistance(deadline),"deadline"); due.title = deadline.text; meta.append(due); }
+    // Less used actions behind "…": marking done is the user's call, deleting is rare.
+    const more = node("details","","detail-more"); const toggle = node("summary","⋯"); toggle.setAttribute("aria-label",t("更多"));
+    const menu = node("div","","detail-menu"); more.append(toggle,menu);
+    if(open) menu.append(button(t("标记完成"),async () => {
+      await json(`/v1/items/${encodeURIComponent(ident)}`,{fields:{stage:"completed"},expected_revision:item.revision});
+      window.webkit?.messageHandlers?.itemCompleted?.postMessage(ident);
+      await openItem(ident); await refresh();
+    }));
+    // Move the task's session to the other tool, with its progress (shown once it has a session).
+    const TOOL_NAME = {claude:"Claude Code", codex:"Codex"};
+    const current = data.task_session?.tool, other = current === "codex" ? "claude" : "codex";
+    if(open && current && office?.tools?.[other]) menu.append(button(t("改用 {tool} 继续",{tool:TOOL_NAME[other]}),async () => {
+      const moved = await json(`/v1/items/${encodeURIComponent(ident)}/tool`,{tool:other});
+      await showExecutionTab(moved.terminal);
+    }));
+    const remove = button(t("删除任务"),async () => {
+      if(!window.confirm(t("删除“{title}”？删除后不再出现在全部事项里，相关执行也会停止。",{title: item.title}))) return;
+      await json(`/v1/items/${encodeURIComponent(ident)}/delete`,{expected_revision:item.revision});
+      $("detail-dialog").close(); signatures.delete("item-list"); await refresh();
+    });
+    remove.classList.add("danger"); menu.append(remove);
+    if(data.task_session?.tool === "codex") meta.append(node("span","Codex","tag tool-tag"));
+    meta.append(more); root.append(meta);
+    // The next step, where the secretary also puts a conclusion and links the document that matters.
+    if(item.next_action) {
+      const next = node("div","","detail-next-box"); next.append(node("span",t("下一步"),"detail-label"));
+      const text = node("p"); text.append(inlineMarkdown(item.next_action)); copyableInline(text); next.append(text); root.append(next);
+    }
+    // The secretary is researching this on its own (or about to): show it, and let the user step in.
+    if(open && initiative) {
+      const bar = node("div","","initiative-bar"), say = node("div","","initiative-text"), buttons = node("div","","initiative-actions");
+      const act = async action => {
+        try {
+          const result = await json(`/v1/items/${encodeURIComponent(ident)}/initiative`,{action});
+          if(result.terminal) { $("detail-dialog").close(); await showExecutionTab(result.terminal); }
+          else { await openItem(ident); }
+          signatures.delete("item-list"); await refresh();
+        } catch(error) { announce(error.message); }
+      };
+      if(initiative.state === "queued") {
+        say.append(node("strong",t("秘书准备调研这件事（排第 {n} 个）",{n: initiative.position})));
+        buttons.append(button(t("我来接手"),() => act("take_over"),true),button(t("不用调研"),() => act("decline")));
+      } else {
+        const since = initiative.started_at ? new Date(initiative.started_at) : null;
+        const time = since ? `${String(since.getHours()).padStart(2,"0")}:${String(since.getMinutes()).padStart(2,"0")}` : "";
+        say.append(node("strong",time ? t("秘书正在自己调研这件事（{time} 开始）",{time}) : t("秘书正在自己调研这件事")),
+                   node("span",t("在里面说话就算你接手。"),"subtle"));
+        buttons.append(button(t("打开看看"),async () => { $("detail-dialog").close(); await showExecutionTab(initiative.execution_id); },true),
+                       button(t("停下"),() => act("decline")));
+      }
+      bar.append(say,buttons); root.append(bar);
+    }
+    const actions = node("div","","actions detail-actions");
+    if(open && !initiative) actions.append(button(t("去推进"),async()=>{
+      const opened = await json(`/v1/items/${encodeURIComponent(ident)}/session`,{});
+      if(opened.tool_unavailable) {
+        // The task's tool is gone: say so, and offer the other one (its progress goes along).
+        const gone = opened.tool_unavailable, other = {claude:"Claude Code", codex:"Codex"}[gone.other];
+        if(!gone.other_available) { announce(t(gone.message) + " " + t("另一个工具也不可用，装好后再试。")); return; }
+        if(!window.confirm(t(gone.message) + "\n\n" + t("要改用 {tool} 继续吗？之前的进展会带过去。",{tool: other}))) return;
+        const moved = await json(`/v1/items/${encodeURIComponent(ident)}/tool`,{tool: gone.other});
+        await showExecutionTab(moved.terminal);
+        return;
+      }
+      await showExecutionTab(opened.terminal);
+    },true));
+    actions.append(button(t("在秘书里更新"),async()=>{
+      $("detail-dialog").close(); openTerminal("secretary");
+      // Prefilled, not sent: the user finishes the sentence and presses Return themselves.
+      inputs.append("secretary","\x1b[200~"+t("关于「{title}」：",{title: item.title})+"\x1b[201~");
+    }));
+    root.append(actions);
+    if(open || item.project_dir) renderTaskWorkspace(root,item,data.execution_entry?.workspace);
+    if(!$("detail-dialog").open) $("detail-dialog").showModal();
+  }
+
+  // ---- Terminals: every agent is a Claude session in a Host-owned terminal --------------------------
+  // Input is scoped to one terminal and serialized. Failed requests are never replayed automatically.
+  function createTerminalInputQueue(send, onError) {
+    const states = new Map();
+    const state = key => { if(!states.has(key)) states.set(key,{pending:"",sending:false,failed:null,timer:null}); return states.get(key); };
+    async function flush(key) {
+      const s = state(key); clearTimeout(s.timer);
+      if(s.sending || s.failed || !s.pending) return;
+      // Keep requests below the character/UTF-8 input limit without splitting a surrogate pair.
+      let length=Math.min(s.pending.length,16000);
+      if(length<s.pending.length && /[\uD800-\uDBFF]/.test(s.pending[length-1]))length--;
+      const data = s.pending.slice(0,length); s.pending = s.pending.slice(length); s.sending = true;
+      try { await send(key,data); }
+      catch(error) { s.failed = {data,error}; onError(key,error); }
+      finally { s.sending = false; }
+      if(!s.failed && s.pending) await flush(key);
+    }
+    return {
+      append(key,data) { const s=state(key); if(s.failed) return false; s.pending+=data; clearTimeout(s.timer); s.timer=setTimeout(()=>flush(key),10); return true; },
+      flush,
+      blocked(key) { return !!state(key).failed; },
+      busy(key) { const s=state(key); return s.sending || !!s.pending || !!s.failed; },
+      retained(key) { const s=state(key); return {uncertain:s.failed?.data || "",unsent:s.pending}; },
+      resume(key) { const s=state(key); clearTimeout(s.timer); s.failed=null; s.pending=""; },
+    };
+  }
+  const term = {key:null, xterm:null, fit:null, abort:null, tabs:[]};
+  const closingTerminals = new Set();
+  // While a terminal has nothing worth showing yet (no tab, or Claude still drawing its first screen), a calm
+  // loading view covers the black box; it lifts once the output has settled for a moment.
+  const terminalLoading = {timer:null, cap:null};
+  function setTerminalLoading(on) {
+    clearTimeout(terminalLoading.timer); clearTimeout(terminalLoading.cap); terminalLoading.timer = null; terminalLoading.seen = 0;
+    $("terminal-loading").classList.toggle("done",!on);
+    if(on) terminalLoading.cap = setTimeout(() => setTerminalLoading(false),20000);
+  }
+  function terminalOutputArrived(bytes) {
+    // Lift as soon as real text is on screen. Waiting for the output to go quiet never ends while Claude is mid-turn
+    // (its spinner redraws several times a second), so the cover would stay until its cap.
+    if($("terminal-loading").classList.contains("done") || terminalLoading.timer) return;
+    const visible = new TextDecoder().decode(bytes).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()=>][0-9A-Za-z]?|\s/g,"");
+    terminalLoading.seen = (terminalLoading.seen || 0) + visible.length;
+    if(terminalLoading.seen >= 20) terminalLoading.timer = setTimeout(() => setTerminalLoading(false),300);
+  }
+  const inputs = createTerminalInputQueue(async (key,data) => {
+    const controller = new AbortController(), timer = setTimeout(()=>controller.abort(),10000);
+    try {
+      if(!capability) throw new Error(t("本地连接或授权已失效，请重新打开窗口。"));
+      const response = await fetch(`/v1/terminals/${encodeURIComponent(key)}/input`,{method:"POST",cache:"no-store",
+        headers:{Authorization:`Bearer ${capability}`,"Content-Type":"application/json"},body:JSON.stringify({data}),signal:controller.signal});
+      if(!response.ok) throw new Error(String(response.status));
+      await response.json();
+    } finally { clearTimeout(timer); }
+  }, key => renderInputProblem(key));
+  function renderInputProblem(key) {
+    const root=$("terminal-input-status");
+    if(term.key!==key) return;
+    root.replaceChildren(); root.hidden=!inputs.blocked(key);
+    if(root.hidden) return;
+    root.append(node("span",t("输入发送结果未知，已暂停。请核对终端，避免重复执行。")));
+    root.append(button(t("复制保留的输入"),async()=>{
+      const value=inputs.retained(key); await navigator.clipboard.writeText(value.uncertain+value.unsent);
+    }));
+    root.append(button(t("已核对，继续输入"),async()=>{ inputs.resume(key); root.hidden=true; term.xterm?.focus(); }));
+  }
+  const tabLabel = tab => `${tab.key === "secretary" ? (office?.secretary_name || t("秘书")) : tab.title}${tab.tool === "codex" ? " · Codex" : ""}${tab.open ? (tab.idle ? "" : " ●") : t("（已结束）")}`;
+  async function refreshTerminals() {
+    try {
+      const data = await json("/v1/terminals");
+      // The secretary first; finished executor tabs are hidden (the secretary reopens them on the same session).
+      term.tabs = data.terminals.filter(tab => tab.open || tab.key === term.key)
+        .sort((a,b) => (a.key === "secretary" ? -1 : b.key === "secretary" ? 1 : 0));
+      renderOnce("terminal-tabs",{tabs:term.tabs,key:term.key},(root,value) => {
+        value.tabs.forEach(tab => {
+          const tabButton = node("button",tabLabel(tab),"terminal-tab"); tabButton.type = "button";
+          if(tab.key === value.key) tabButton.setAttribute("aria-current","true");
+          tabButton.title = `${tab.key === "secretary" ? (office?.secretary_name || t("秘书")) : tab.title}${tab.session_id ? `\nSession ID：${tab.session_id}` : ""}`;
+          tabButton.addEventListener("click",() => openTerminal(tab.key));
+          if(tab.key === "secretary" || !tab.open) { root.append(tabButton); return; }
+          // Executors and sessions you opened can be closed; the session is kept and can be reopened from its task.
+          const wrap = node("span","","terminal-tab-wrap");
+          const close = node("button","×","tab-close"); close.type = "button";
+          close.title = t("关闭这个终端（会话保留，可从任务里重新打开）");
+          close.addEventListener("click",async event => {
+            event.stopPropagation();
+            await inputs.flush(tab.key);
+            if(inputs.busy(tab.key)) { announce(t("输入尚未确认，请核对终端后再关闭。")); return; }
+            closingTerminals.add(tab.key);  // focus reports from the closing tab must not reach a closed session
+            try { await json(`/v1/terminals/${encodeURIComponent(tab.key)}/close`,{}); }
+            catch(error) { closingTerminals.delete(tab.key); announce(error.message); return; }
+            if(term.key === tab.key) { if(term.abort) term.abort.abort(); if(term.xterm) { term.xterm.dispose(); term.xterm = null; } term.key = null; }
+            inputs.resume(tab.key); closingTerminals.delete(tab.key);  // reopening the same session starts clean
+            signatures.delete("terminal-tabs"); await refreshTerminals();
+          });
+          wrap.append(tabButton,close); root.append(wrap);
+        });
+        if(!value.tabs.length) empty(root,data.available ? t("秘书终端正在启动……") : t("模型连接未就绪，终端暂不可用。"));
+        if(!value.tabs.length && !data.available) setTerminalLoading(false);  // nothing is starting: don't pretend
+      });
+      if(selectedPage === "terminal" && !term.key && term.tabs.length) openTerminal(term.tabs[0].key);
+      const current = term.tabs.find(tab => tab.key === term.key);
+      $("terminal-note").textContent = current?.session_id ? `Session ID：${current.session_id}` : "";
+    } catch(error) { /* the status refresh reports connection problems */ }
+  }
+  async function openExecutionTerminal(ident) {
+    // A task keeps its execution session: reopen it if the secretary closed it, then show its tab.
+    await json(`/v1/executions/${encodeURIComponent(ident)}/terminal`,{});
+    await showExecutionTab(ident);
+  }
+  async function showExecutionTab(ident) {
+    $("detail-dialog").close(); signatures.delete("terminal-tabs");
+    if(term.key) inputs.flush(term.key);
+    term.key = null; if(term.abort) term.abort.abort(); if(term.xterm) { term.xterm.dispose(); term.xterm = null; }
+    await refreshTerminals(); openTerminal(ident);
+  }
+  function openTerminal(key) {
+    showPage("terminal");
+    if(term.key === key && term.xterm) { term.xterm.focus(); return; }
+    if(term.abort) term.abort.abort();
+    if(term.xterm) term.xterm.dispose();
+    if(term.key) inputs.flush(term.key);
+    term.key = key; renderInputProblem(key);
+    const xterm = new window.Terminal({cursorBlink:true, fontSize:13, scrollback:5000,
+      fontFamily:"ui-monospace, SFMono-Regular, Menlo, monospace", theme:{background:"#1e1f1c", foreground:"#e8e6df"}});
+    const fit = new window.FitAddon.FitAddon();
+    xterm.loadAddon(fit); xterm.open($("terminal-host"));
+    term.xterm = xterm; term.fit = fit;
+    xterm.onData(data => {
+      if(closingTerminals.has(key)) return;
+      // Colour reports are answered by the Host (a session may run with no window open); drop this window's copy.
+      data = data.replace(/\x1b\](?:10|11);rgb:[0-9a-fA-F\/]+(?:\x07|\x1b\\)/g,"");
+      if(!data) return;
+      if(!inputs.append(key,data)) renderInputProblem(key);
+    });
+    xterm.onResize(size => { json(`/v1/terminals/${encodeURIComponent(key)}/resize`,{cols:size.cols,rows:size.rows}).catch(() => {}); });
+    requestAnimationFrame(() => { try { fit.fit(); } catch {} xterm.focus(); });
+    signatures.delete("terminal-tabs"); refreshTerminals();
+    setTerminalLoading(true);
+    streamTerminal(key, xterm);
+  }
+  async function streamTerminal(key, xterm) {
+    let offset = 0;
+    const controller = new AbortController(); term.abort = controller;
+    while(term.key === key && capability) {
+      try {
+        const response = await fetch(`/v1/terminals/${encodeURIComponent(key)}/stream?after=${offset}&max_seconds=25`,
+          {headers:{Authorization:`Bearer ${capability}`}, cache:"no-store", signal:controller.signal});
+        if(!response.ok) throw new Error(String(response.status));
+        const reader = response.body.getReader(), decoder = new TextDecoder();
+        let buffer = "";
+        for(;;) {
+          const {value, done} = await reader.read();
+          if(done) break;
+          buffer += decoder.decode(value,{stream:true});
+          const frames = buffer.split("\n\n"); buffer = frames.pop();
+          for(const frame of frames) {
+            const line = frame.split("\n").find(entry => entry.startsWith("data: "));
+            if(!line) continue;
+            const chunk = JSON.parse(line.slice(6));
+            if(chunk.truncated || chunk.start > offset) xterm.write("\r\n["+t("输出缓冲已截断，较早内容不可用。")+"]\r\n");
+            if(chunk.data) { const bytes = Uint8Array.from(atob(chunk.data),c => c.charCodeAt(0)); xterm.write(bytes); terminalOutputArrived(bytes); }
+            offset = chunk.offset;
+            if(chunk.open === false) { setTerminalLoading(false); xterm.write("\r\n\x1b[2m[" + t("会话已结束。秘书会在需要时从同一个会话重新打开。") + "]\x1b[0m\r\n"); return; }
+          }
+        }
+      } catch(error) {
+        if(controller.signal.aborted) return;
+        await new Promise(resolve => setTimeout(resolve,1500));
+      }
+    }
+  }
+  window.addEventListener("resize",() => { if(term.fit && selectedPage === "terminal") { try { term.fit.fit(); } catch {} } });
+  function form(id, action) {
+    $(id).addEventListener("submit",async event => {
+      event.preventDefault(); if(!fresh) return;
+      const submit = event.submitter; if(submit) submit.disabled = true;
+      try { await action(); } catch(error) { announce(error instanceof SyntaxError ? t("JSON 格式不正确，输入已保留。") : error.message); }
+      finally { if(submit) submit.disabled = !fresh; }
+    });
+  }
+  // Settings tabs: 通用 / 秘书能力 / 秘书人格.
+  document.querySelectorAll("[data-tab]").forEach(tab => tab.addEventListener("click",() => {
+    document.querySelectorAll("[data-tab]").forEach(other => other.setAttribute("aria-selected", other === tab ? "true" : "false"));
+    document.querySelectorAll("[data-panel]").forEach(panel => panel.hidden = panel.dataset.panel !== tab.dataset.tab);
+    if(tab.dataset.tab !== "basic") loadKit();
+  }));
+  const KIT_SOURCE = localized({claude:"来自你的 Claude", codex:"来自你的 Codex", attention:"秘书帮你装的", builtin:"Attention 自带"});
+  let kitTool = "claude";  // the Skills listed are from the secretary's tool
+  // One list per tab: everything the secretary could use, ticked when it does. Ticking adds, unticking removes.
+  function kitRow(item, used, kind) {
+    const row = node("label","","kit-row" + (item.missing ? " missing" : ""));
+    const builtin = item.source === "builtin";   // Attention's own Skills are always on
+    const box = document.createElement("input"); box.type = "checkbox"; box.checked = used; box.dataset.write = ""; box.disabled = !fresh || builtin;
+    if(builtin) box.dataset.builtin = "";
+    box.addEventListener("change",async () => {
+      box.disabled = true;
+      try { renderKit(await json("/v1/secretary/kit",{action: box.checked ? "add" : "remove", kind, id: item.id})); }
+      catch(error) { box.checked = !box.checked; announce(error.message); box.disabled = false; }
+    });
+    const text = node("div","","kit-text");
+    text.append(node("strong",item.name || item.id));
+    const meta = [item.kind === "plugin" ? t("插件") : null, KIT_SOURCE[item.source], item.missing ? (kitTool === "codex" ? t("在你的 Codex 里找不到了") : t("在你的 Claude 里找不到了")) : null].filter(Boolean).join(" · ");
+    if(meta) text.append(node("span",meta,"kit-meta"));
+    if(item.description && !item.missing) text.append(node("p",item.description,"kit-desc"));
+    row.append(box, text);
+    return row;
+  }
+  function renderKit(kit) {
+    kitTool = kit.tool || "claude";
+    const fill = (id, used, addable, kindOf) => {
+      const root = $(id); root.replaceChildren();
+      const all = [...used.map(item => [item, true]), ...addable.map(item => [item, false])]
+        .sort((a,b) => (a[0].name || a[0].id).localeCompare(b[0].name || b[0].id));
+      if(!all.length) root.append(node("p",kitTool === "codex" && id === "kit-skills" ? t("你的 Codex 里还没有可用的。可以直接跟秘书说要加什么。") : t("你的 Claude 里还没有可用的。可以直接跟秘书说要加什么。"),"subtle"));
+      all.forEach(([item, on]) => root.append(kitRow(item, on, kindOf(item))));
+      return [used.length, all.length];
+    };
+    const [skillsOn, skillsAll] = fill("kit-skills", kit.skills, kit.addable.skills, item => item.kind || "skill");
+    const [mcpOn, mcpAll] = fill("kit-mcp", kit.mcp, kit.addable.mcp, () => "mcp");
+    $("kit-skills-count").textContent = t("已选 {on} / {all}",{on: skillsOn, all: skillsAll});
+    $("kit-mcp-count").textContent = t("已选 {on} / {all}",{on: mcpOn, all: mcpAll});
+    if(!$("persona-text").dataset.edited) $("persona-text").value = kit.persona || "";
+    document.querySelectorAll("[data-write]").forEach(el => el.disabled = !fresh || el.hasAttribute("data-builtin"));
+  }
+  async function loadKit() {
+    try { renderKit(await (await api("/v1/secretary/kit")).json()); } catch(error) { announce(error.message); }
+  }
+  let communityConfig = null, communityLoading = false;
+  function communityURL(value) {
+    if(typeof value !== "string" || !/^https:\/\/discord\.gg\/[A-Za-z0-9_-]{2,100}$/.test(value)) return null;
+    try {
+      const url = new URL(value);
+      if(url.protocol !== "https:" || url.hostname !== "discord.gg" || url.port || url.username || url.password || url.search || url.hash || !/^\/[A-Za-z0-9_-]{2,100}$/.test(url.pathname)) return null;
+      return url.href;
+    } catch { return null; }
+  }
+  function renderCommunity() {
+    const link = $("community-link"), href = communityURL(communityConfig?.invite_url);
+    if(href) { link.href = href; link.removeAttribute("aria-disabled"); }
+    else { link.removeAttribute("href"); link.setAttribute("aria-disabled","true"); }
+  }
+  async function loadCommunity() {
+    if(!capability || communityLoading || communityConfig) return;
+    communityLoading = true;
+    try { communityConfig = await json("/v1/community"); }
+    catch { communityConfig = null; }
+    finally { communityLoading = false; renderCommunity(); }
+  }
+  async function saveDownload(route,filename) {
+    const response=await api(route),blob=await response.blob(),url=URL.createObjectURL(blob);
+    const link=document.createElement("a");link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }
+  $("export-readable").addEventListener("click",()=>{
+    if(window.webkit?.messageHandlers?.exportLedger)window.webkit.messageHandlers.exportLedger.postMessage({});
+    else saveDownload("/v1/ledger/export","secretary-ledger.md").catch(error=>announce(error.message));
+  });
+  $("update-check").addEventListener("change",async () => {
+    try { await json("/v1/updates",{enabled:$("update-check").checked}); } catch(error) { announce(error.message); }
+  });
+  // Settings save themselves: shortly after you stop typing, and when you leave the field.
+  function autosave(field, statusId, delay, save) {
+    const statusEl = $(statusId); let timer = null, running = null, composing = false, lastSaved;
+    const show = (text, fade) => { statusEl.textContent = text; clearTimeout(statusEl.fade); if(fade) statusEl.fade = setTimeout(() => { statusEl.textContent = ""; }, 2000); };
+    const flush = () => {
+      clearTimeout(timer); timer = null;
+      if(composing || !field.dataset.edited) return running || Promise.resolve();
+      if(running) return running;
+      running = (async()=>{
+        while(!composing && field.dataset.edited) {
+          const value=field.value;
+          if(value===lastSaved) { delete field.dataset.edited; break; }
+          try {
+            const message=await save(value); lastSaved=value;
+            if(field.value===value) { delete field.dataset.edited; show(message || t("已保存"),true); }
+          } catch(error) { show(error.message || t("没保存上，稍后会再试"),false); break; }
+        }
+      })().finally(()=>{running=null;});
+      return running;
+    };
+    const schedule=()=>{ field.dataset.edited="1"; show("",false); clearTimeout(timer); if(!composing)timer=setTimeout(flush,delay); };
+    field.addEventListener("compositionstart",()=>{composing=true;clearTimeout(timer);});
+    field.addEventListener("compositionend",()=>{composing=false;schedule();});
+    field.addEventListener("input",event=>{if(event.isComposing)composing=true;schedule();});
+    field.addEventListener("blur",flush);
+    field.form?.addEventListener("submit",event=>{event.preventDefault();flush();});
+    window.addEventListener("online",flush);
+    return {flush};
+  }
+  autosave($("persona-text"), "persona-status", 1200, async text => {
+    await json("/v1/secretary/persona",{text});
+    return t("已保存，秘书忙完这一轮后生效");
+  });
+  autosave($("secretary-name"), "name-status", 700, async value => {
+    const name = value.trim();
+    if(!name) throw new Error(t("名字不能为空"));
+    await json("/v1/secretary/name",{name});
+    signatures.delete("terminal-tabs"); await refresh();
+    return t("已保存");
+  });
+  let itemPage = {query:"",items:[],total:0,request:0,snapshot:null,loading:false};
+  function renderItemPage() {
+    renderOnce("item-list",{items:itemPage.items,query:itemPage.query,structure:[office?.workstreams,office?.events]},(root,value)=>renderItems(root,value.items));
+    $("load-more-items").hidden=itemPage.items.length>=itemPage.total;
+    $("load-more-items").disabled=itemPage.loading;
+    $("item-page-count").textContent=t("已加载 {shown} / {total} 项",{shown:itemPage.items.length,total:itemPage.total});
+  }
+  function syncItemPage(first) {
+    if(itemPage.loading) return;
+    const query=$("item-search").value.trim();
+    if(itemPage.snapshot && itemPage.snapshot!==first.snapshot) {
+      itemPage={...itemPage,request:itemPage.request+1};
+      if(query) { loadItems(true).catch(error=>announce(error.message)); return; }
+      // Rebase to the current prefix: never retain obsolete rows from a prior snapshot.
+      itemPage={...itemPage,query:"",items:first.items,total:first.total,snapshot:first.snapshot};
+    } else if(!query && itemPage.items.length<=200) {
+      itemPage={...itemPage,query:"",items:first.items,total:first.total,snapshot:first.snapshot};
+    }
+    if(itemPage.query===query)renderItemPage();
+  }
+  async function loadItems(reset=true) {
+    if(!reset && itemPage.loading) return;
+    const query=$("item-search").value.trim(),request=itemPage.request+1;
+    const offset=reset || itemPage.query!==query ? 0 : itemPage.items.length;
+    const snapshot=offset ? itemPage.snapshot : null;
+    itemPage={...itemPage,request,loading:true};renderItemPage();
+    try {
+      const data=await json(`/v1/items?query=${encodeURIComponent(query)}&limit=200&offset=${offset}${snapshot ? `&snapshot=${snapshot}` : ""}`);
+      if(request!==itemPage.request || query!==$("item-search").value.trim())return;
+      if(offset && data.snapshot!==snapshot) { await loadItems(true); return; }
+      const items=offset ? [...itemPage.items,...data.items] : data.items;
+      itemPage={query,items:[...new Map(items.map(item=>[item.id,item])).values()],total:data.total,request,snapshot:data.snapshot,loading:false};
+      renderItemPage();
+    } catch(error) {
+      if(request!==itemPage.request)return;
+      if(offset && error.status===409) { await loadItems(true); return; }
+      throw error;
+    } finally {
+      if(request===itemPage.request) {itemPage.loading=false;renderItemPage();}
+    }
+  }
+  $("load-more-items").addEventListener("click",()=>loadItems(false).catch(error=>announce(error.message)));
+  $("item-search").addEventListener("input",() => {
+    clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadItems(true).catch(error=>announce(error.message)),220);
+  });
+  $("close-detail").addEventListener("click",() => $("detail-dialog").close());
+  // Clicking anywhere outside an open dialog (its backdrop) closes it.
+  for(const id of ["detail-dialog","artifact-dialog"]) {
+    $(id).addEventListener("click",event => {
+      const box = $(id).getBoundingClientRect();
+      const outside = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+      if(event.target === $(id) && outside) $(id).close();
+    });
+  }
+  $("close-artifact").addEventListener("click",() => $("artifact-dialog").close());
+  document.querySelectorAll("[data-page]").forEach(link => link.addEventListener("click",event => { event.preventDefault(); showPage(link.dataset.page); }));
+  window.ddSetCapability = value => { if(typeof value === "string" && value.length >= 32) { capability = value; refresh(); loadCommunity(); } };
+  document.addEventListener("visibilitychange",() => { if(!document.hidden && capability) refresh(); });
+  setInterval(() => { if(!document.hidden && capability) refresh(); },5000);
+  recordStatic(); translateStatic();
+  $("language").value = lang;
+  // Which CLI new task sessions use; shown once Codex is installed next to Claude Code.
+  function renderTaskTool() {
+    const tools = office?.tools || {}, row = $("task-tool-row");
+    // Both choices always show; one that isn't on this computer can't be picked.
+    [...$("task-tool").options].forEach(option => {
+      option.disabled = !tools[option.value];
+      option.textContent = option.value === "codex" ? "Codex" : "Claude Code";
+      if(!tools[option.value]) option.textContent += t("（没检测到）");
+    });
+    $("kit-codex-note").hidden = office?.task_tool !== "codex";
+    // Switching only while the secretary is idle, so nothing it is doing gets cut off.
+    if(!toolChecking) {
+      $("task-tool").disabled = !!office?.secretary_busy;
+      const note = $("task-tool-status");
+      if(office?.secretary_busy) { note.textContent = t("秘书还在忙，为了不打断它手上的事，等它空闲了再换。"); note.hidden = false; note.dataset.kind = "busy"; }
+      else if(note.dataset.kind === "busy") { note.hidden = true; note.dataset.kind = ""; }
+    }
+    // Tasks whose tool can't be used now: offer to continue them all in the other one.
+    const NAMES = {claude:"Claude Code", codex:"Codex"}, stranded = office?.stranded || {};
+    const gone = ["claude","codex"].find(tool => stranded[tool] > 0 && tools[tool === "claude" ? "codex" : "claude"]);
+    $("stranded-row").hidden = !gone;
+    if(gone) {
+      const other = gone === "claude" ? "codex" : "claude";
+      $("stranded-text").textContent = t("还有 {n} 个任务在用 {tool}，但 {tool} 现在用不了",{n: stranded[gone], tool: NAMES[gone]});
+      $("stranded-move").textContent = t("一起改用 {tool}",{tool: NAMES[other]});
+      $("stranded-move").dataset.tool = other;
+    }
+    if(document.activeElement !== $("task-tool") && !toolChecking) $("task-tool").value = office?.task_tool || "claude";
+  }
+  $("stranded-move").addEventListener("click",async () => {
+    const button = $("stranded-move"); button.disabled = true;
+    try { const result = await json("/v1/tools/move-stranded",{tool: button.dataset.tool}); announce(t("已改用，{n} 个任务会带着进展继续",{n: result.moved.length})); await refresh(); }
+    catch(error) { announce(error.message); }
+    finally { button.disabled = false; }
+  });
+  // Switching tools: confirm, check that it starts, then say how it went — all in one small dialog.
+  function toolDialog(state, title, text, actions = []) {
+    const dialog = $("tool-dialog");
+    dialog.dataset.state = state;
+    $("tool-dialog-title").textContent = title;
+    $("tool-dialog-text").textContent = text;
+    $("tool-dialog-actions").replaceChildren(...actions.map(([label, handler, primary]) => {
+      const button = node("button", label, primary ? "primary-dark" : "");
+      button.type = "button"; button.addEventListener("click", handler);
+      return button;
+    }));
+    if(!dialog.open) dialog.showModal();
+    $("tool-dialog-actions").querySelector(".primary-dark")?.focus();
+  }
+  function closeToolDialog() {
+    toolChecking = false;
+    $("task-tool").value = office?.task_tool || "claude";
+    $("task-tool").disabled = !!office?.secretary_busy;
+    if($("tool-dialog").open) $("tool-dialog").close();
+  }
+  async function switchTool(chosen) {
+    const name = chosen === "codex" ? "Codex" : "Claude Code";
+    toolChecking = true; $("task-tool").disabled = true;
+    toolDialog("checking", t("换成 {tool}？",{tool: name}), t("正在检查 {tool} 能不能启动…",{tool: name}));
+    try {
+      office.task_tool = (await json("/v1/settings/task-tool",{tool: chosen})).task_tool;
+      toolDialog("done", t("换成 {tool}？",{tool: name}), t("已换到 {tool}",{tool: name}));
+      setTimeout(closeToolDialog, 1200);
+    } catch(error) {
+      toolDialog("error", t("没能换成 {tool}",{tool: name}), error.detail || error.message,
+        [[t("知道了"), closeToolDialog], [t("重新检查"), () => switchTool(chosen), true]]);
+    }
+  }
+  $("task-tool").addEventListener("change",() => {
+    const chosen = $("task-tool").value, name = chosen === "codex" ? "Codex" : "Claude Code";
+    if(chosen === (office?.task_tool || "claude")) return;
+    toolChecking = true;
+    toolDialog("confirm", t("换成 {tool}？",{tool: name}),
+      t("秘书会在 {tool} 上新开一个会话。事项、待办和你的偏好都存在 Attention 里，不会丢。已有任务继续用原来的工具。",{tool: name}),
+      [[t("取消"), closeToolDialog], [t("换"), () => switchTool(chosen), true]]);
+  });
+  // Esc closes the dialog only when it isn't checking.
+  $("tool-dialog").addEventListener("cancel", event => {
+    event.preventDefault();
+    if($("tool-dialog").dataset.state !== "checking") closeToolDialog();
+  });
+  $("language").addEventListener("change",async () => {
+    const chosen = $("language").value;
+    try { await json("/v1/settings/language",{language: chosen}); applyLanguage(chosen); }
+    catch(error) { $("language").value = lang; announce(error.message); }
+  });
+  showPage(location.hash.slice(1));
+})();

@@ -1,0 +1,32 @@
+# Known-good local Python 3.12.8 development/build environment.
+# Platform-specific transitives are marked; no editable local paths or credentials.
+altgraph==0.17.5
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+fastapi==0.165.0
+h11==0.16.0
+httpcore==1.0.9
+httpcore2==2.16.2
+httpx==0.28.1
+httpx2==2.16.2
+idna==3.20
+iniconfig==2.3.1
+macholib==1.16.4; sys_platform == 'darwin'
+opentelemetry-api==1.45.2
+packaging==26.3
+pluggy==1.7.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+pyinstaller==6.16.0
+pyinstaller-hooks-contrib==2026.10
+pytest==9.2.0
+setuptools==84.2.1
+starlette==1.10.0
+truststore==0.10.5
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.54.0

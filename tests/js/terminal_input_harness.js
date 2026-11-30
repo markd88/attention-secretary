@@ -1,0 +1,35 @@
+// Execute the actual per-terminal input queue without a browser or model.
+const fs=require('fs'), assert=require('assert');
+const source=fs.readFileSync(process.argv[2],'utf8');
+const snippet=source.slice(source.indexOf('  function createTerminalInputQueue('),source.indexOf('  const term ='));
+const create=new Function(snippet+'; return createTerminalInputQueue;')();
+(async()=>{
+ const sent=[], held=[];
+ const q=create((key,data)=>new Promise(resolve=>{sent.push({key,data});held.push(resolve);}),()=>{});
+ q.append('a','one'); q.flush('a');
+ q.append('a','two'); q.flush('a');
+ q.append('b','other'); q.flush('b');
+ assert.deepStrictEqual(sent,[{key:'a',data:'one'},{key:'b',data:'other'}]);
+ held[0](); await new Promise(r=>setTimeout(r,0));
+ assert.deepStrictEqual(sent[2],{key:'a',data:'two'});
+ held[1]();held[2](); await new Promise(r=>setTimeout(r,0));
+ const attempts=[], errors=[];
+ const failed=create(async(key,data)=>{attempts.push({key,data});throw Error('response lost');},key=>errors.push(key));
+ failed.append('a','maybe sent'); await failed.flush('a');
+ await failed.flush('a');
+ assert.equal(attempts.length,1);assert.equal(failed.blocked('a'),true);
+ assert.deepStrictEqual(failed.retained('a'),{uncertain:'maybe sent',unsent:''});
+ assert.equal(failed.append('a','new input'),false);
+ failed.resume('a'); assert.equal(failed.blocked('a'),false);
+ assert.deepStrictEqual(failed.retained('a'),{uncertain:'',unsent:''});
+ let pasted='';let largest=0;
+ const large=create(async(key,data)=>{pasted+=data;largest=Math.max(largest,data.length);},()=>{});
+ const text='中🙂'.repeat(30000)+'\r';large.append('paste',text);await large.flush('paste');
+ assert.equal(pasted,text);assert(largest<=16000,'API-bounded paste chunks');
+ const failChunks=[];
+ const partial=create(async(key,data)=>{failChunks.push(data);if(failChunks.length===2)throw Error('response lost');},()=>{});
+ partial.append('paste',text);await partial.flush('paste');
+ const retained=partial.retained('paste');assert.equal(failChunks[0]+retained.uncertain+retained.unsent,text);
+ assert.equal(failChunks.length,2);await partial.flush('paste');assert.equal(failChunks.length,2);
+ console.log('terminal input queue: scoped, serial, retained, no automatic replay; large paste bounded without loss');
+})().catch(e=>{console.error(e);process.exitCode=1;});

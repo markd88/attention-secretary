@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.superpowers/
+.env
+.env.*
+!.env.example
+
+# Internal notes, handoffs and plans: never published
+.private/
+# Local preview configs
+.claude/
+# Copied from the root README at publish time
+packaging/npm/README.md

@@ -1,0 +1,887 @@
+"""Every agent is a Claude session in a Host-owned terminal.
+
+The Host only opens terminals, keeps their leases alive, learns from the Stop hook when a session is idle,
+and types queued events into an idle session. It never interprets what the agents say.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import struct
+import subprocess
+import termios
+import time
+from uuid import uuid4
+
+from attention.contracts import RunContext, RunRequest
+from attention.runtime.store import encode
+
+BUFFER_LIMIT = 512 * 1024
+# Sessions Attention starts never update the CLI behind the user's back (Claude Code otherwise updates itself in the
+# background; Codex's update menu is turned off where it starts). Updating stays the user's call, in their Terminal.
+NO_SELF_UPDATE = {"DISABLE_AUTOUPDATER": "1"}
+LINKED_SESSION_NOTE = (
+    "The user linked this session to a task their Attention secretary tracks. When something worth knowing happens "
+    "(a milestone, a blocker, a result, a change of direction), tell the secretary with the report_progress tool: a "
+    "short summary and the next step. Report key progress only, not every step. A report is not user approval.")
+PRINT_ONLY_FLAGS = {"-p", "--verbose", "--include-partial-messages"}
+PRINT_ONLY_OPTIONS = {"--output-format", "--max-turns"}
+# Claude's folder-trust question, matched on screen text with escapes and spaces removed (wording varies by version).
+CODEX_ERROR = re.compile(r"■\s*(?:unexpected status \d{3}|stream (?:error|disconnected)|error sending request|"
+                         r"You've hit your usage limit|Quota exceeded|exceeded retry limit)[^\r\n]{0,240}", re.I)
+INTERRUPTED = re.compile(r"Interrupted·Whatshould|Conversationinterrupted", re.I)  # Claude Code / Codex after Esc, spaces removed
+TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Trustthisfolder\?|Hooksneedreview", re.I)
+# The tool's own sign-in screen (it shows when the user isn't logged in): the user signs in right there.
+LOGIN_SCREEN = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod|Notloggedin·Run/login|Pleaserun/login", re.I)
+SIGNED_IN = re.compile(r"Loginsuccessful|AskCodextodoanything|\?forshortcuts", re.I)
+SECRETARY = "secretary"
+SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn to start before the draft counts as gone
+_NOT_TYPED = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO.|\x1b")
+_PASTE = re.compile(rb"\x1b\[200~(.*?)\x1b\[201~", re.S)
+_HISTORY = re.compile(rb"\x1b\[[AB]|\x1bO[AB]")
+
+
+def _track_draft(terminal, data: bytes) -> None:
+    """Follow what the user has typed into the input box, so a Host message never lands in an unsent draft, while
+    focus reports, arrow keys and other terminal traffic don't count as a draft (they used to, and then it never
+    cleared). Text recalled with Up/Down counts as a draft until Enter, Ctrl-C or Ctrl-U."""
+    pasted = _PASTE.sub(lambda m: m.group(1).replace(b"\r", b" ").replace(b"\n", b" "), data)
+    draft = getattr(terminal, "draft", "") or ("\x00" if _HISTORY.search(pasted) else "")
+    for ch in _NOT_TYPED.sub(b"", pasted).decode("utf-8", "replace"):
+        if ch in "\r\n":
+            if draft.strip():
+                terminal.submitted_at = time.time()
+            draft = ""
+        elif ch in "\x7f\b":
+            draft = draft[:-1]
+        elif ch in "\x03\x15":   # Ctrl-C, Ctrl-U
+            draft = ""
+        elif ch >= " ":
+            draft += ch
+    terminal.draft = draft[-2000:]
+    terminal.user_draft_pending = bool(terminal.draft.strip()) or time.time() - getattr(terminal, "submitted_at", 0.0) < SUBMIT_GRACE
+
+
+def _private_json(path: Path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+    path.chmod(0o600)
+
+
+class Terminal:
+    def __init__(self, key, title, request, process, master, hook_file, config_dir):
+        self.key, self.title, self.request = key, title, request
+        self.tool = getattr(request, "tool", "claude") if request is not None else "claude"  # claude | codex
+        self.typed = ""  # Codex: text typed since the last Enter (it has no submit hook to say a turn began)
+        self.codex_hooks = False  # Codex with Attention's trusted hooks: handled exactly like Claude
+        self.last_turn = None  # a turn's end can arrive twice on Codex (hook and notify): count it once
+        self.process, self.master = process, master
+        self.hook_file, self.hook_offset = hook_file, 0
+        self.config_dir = config_dir
+        self.buffer, self.base = bytearray(), 0
+        self.idle, self.opened_at, self.last_user_input = False, time.time(), 0.0
+        self.session_id = request.session_id if request is not None else None
+        self.queue: list = []  # text, or (screen line, hidden note) for Host messages shown as one short line
+        self.exit_code = None
+        self.turns = 0
+        self.prompted = False  # has anyone (user or Host) submitted a message yet
+        self.inflight: list[str] = []  # event IDs typed in, finished only when the Stop hook confirms the turn
+        self.injected: list[str] = []  # Host-typed texts (whitespace-normalized) not yet seen as a submitted prompt
+        self.awaiting_trust = False  # Claude is asking whether to trust this folder: only the user answers that
+        self.awaiting_login = False  # the tool's sign-in screen is showing: the user signs in, Attention waits
+        self.signed_in_here = False  # the user signed in on this terminal's sign-in screen
+        self._tail = ""  # recent screen text without escapes or spaces, for spotting that question
+        self.host_delivery_id = None  # exact note receipt; never inferred from a JSON substring
+        self.delivery_id = None  # durable inbox batch, distinct from the note's hook receipt
+        self.awaiting_submit, self.submit_deadline, self.submit_retries = False, 0.0, 0
+        self.last_activity = time.time()
+        self.pending_close = False  # the secretary asked to close; done once idle and the user is not typing
+        self.user_engaged = False  # the user sent a message here: only long inactivity closes it
+        self.user_draft_pending=False  # never inject a Host prompt into an unsent user draft
+        self.draft = ""             # what the user has typed into the input since their last Enter (see _track_draft)
+        self.submitted_at = 0.0     # when the user last pressed Enter on some text
+        self.closing_since = None  # asked to exit; poll() finishes it once the process is gone
+        self.retry_after = 0.0  # after a failed turn, Host messages wait until then
+
+    @property
+    def run_id(self):
+        return self.request.run_id if self.request is not None else "user-session:" + self.key
+
+    @property
+    def role(self):
+        return self.request.role if self.request is not None else "user"
+
+    def alive(self):
+        return self.process is not None and self.closing_since is None and self.process.poll() is None
+
+
+class TerminalManager:
+    def __init__(self, host):
+        self.host = host
+        from attention.runtime.terminal_deliveries import TerminalDeliveries
+        self.deliveries = TerminalDeliveries(host.store)
+        self.terminals: dict[str, Terminal] = {}
+        self.startup_grace = 3.0
+        self.exit_grace = 3.0  # seconds a closing Claude gets before it is killed
+        self.failure_pause = 60.0  # seconds Host messages wait after a turn failed on a model-service error
+        self.typing_grace = 5.0
+        self.submit_timeout = 3.0  # no UserPromptSubmit hook this long after Enter: press Enter again
+        self.close_grace = 120.0  # a requested close waits until the user has not typed for this long
+        self.idle_reclaim = 2 * 3600.0  # an executor idle this long is closed; its session stays resumable
+        self.submit_retries = 3
+        self.on_turn_end = None  # callback(terminal, hook_payload)
+        self.on_turn_failure = None  # callback(terminal, error_text): a turn ended on a model-service error
+        self.last_secretary_start = 0.0
+        self.user_claude_dir: Path | None = None  # where the user's own Claude sessions live (None: as in Terminal)
+
+    # ---- capability -------------------------------------------------------------------------------
+    def available(self) -> bool:
+        adapter = self.host.adapter
+        return hasattr(adapter, "build_launch") and getattr(adapter, "profile", None) is not None
+
+    def get(self, key):
+        terminal = self.terminals.get(key)
+        return terminal if terminal and terminal.alive() else None
+
+    def listing(self):
+        self.poll()
+        # A freshly opened session waiting at its prompt is idle too, not "working".
+        return [{"key": t.key, "title": t.title, "open": t.alive(), "idle": t.idle or not t.prompted, "session_id": t.session_id,
+                 "role": t.role, "run_id":t.run_id,"user_draft_pending":t.user_draft_pending,"awaiting_submit":t.awaiting_submit,
+                 "queued": len(t.queue), "awaiting_trust": t.awaiting_trust, "awaiting_login": t.awaiting_login, "tool": t.tool} for t in self.terminals.values()]
+
+    # ---- opening ----------------------------------------------------------------------------------
+    def open(self, key, title, request: RunRequest, first_message: str | None = None, user_initiated=False) -> Terminal:
+        self._settle_closing(key)
+        existing = self.get(key)
+        if existing:
+            if first_message:
+                existing.queue.append(first_message)
+            return existing
+        supervisor = self.host.supervisor
+        if not supervisor._start_allowed(request):
+            raise PermissionError("Terminal session lacks current authorization")
+        verdict = supervisor.quota.reserve(request, user_initiated=user_initiated)
+        if verdict.verdict != "allow":
+            from attention.runtime.quota import ReservationDenied
+            raise ReservationDenied(verdict)
+        context = RunContext(goal_id=request.goal_id, run_id=request.run_id,
+                             actor_id="main" if request.role == "main" else request.worker_id,
+                             role=request.role, grant_id=request.grant_id, fence=request.fence)
+        launch = {}
+        if getattr(request, "tool", "claude") == "codex" and first_message:
+            line, note = first_message if isinstance(first_message, tuple) else (first_message, "")
+            launch, first_message = {"prompt": line, "instructions": note}, None
+        try:
+            terminal = self._spawn(key, title, request, context, **launch)
+        except Exception:
+            supervisor._set_state(request.run_id, "failed")
+            supervisor.quota.release(request.run_id)
+            raise
+        if launch:
+            terminal.prompted, terminal.idle = True, False  # it starts working on the prompt right away
+        if first_message:
+            terminal.queue.append(first_message)
+        terminal.user_engaged = user_initiated and request.role == "worker"
+        self.terminals[key] = terminal
+        return terminal
+
+    def claude_dir(self) -> Path:
+        if self.user_claude_dir is not None:
+            return Path(self.user_claude_dir)
+        user = getattr(self.host.adapter, "user_claude", None)
+        return user.config_dir() if user is not None else Path.home() / ".claude"
+
+    def engage(self, terminal):
+        if terminal.role == "worker" and not terminal.user_engaged:
+            terminal.user_engaged = True
+            self.host.supervisor.quota.mark_user_held(terminal.run_id)
+
+    def open_user_session(self, key, title, session_id, workspace, reporting=None) -> Terminal:
+        """Reopen a session the user started elsewhere, with the user's own Claude config and permissions.
+        The Host adds a Stop hook so it can tell when the session is idle and, given `reporting` (an MCP config),
+        Attention's reporting tool so the session can tell the secretary about milestones."""
+        from attention.lifecycle import stopped
+        if stopped(self.host) or getattr(self.host.supervisor,"user_stopping",False):
+            raise PermissionError("Background work was explicitly stopped")
+        existing = self.get(key)
+        if existing:
+            return existing
+        profile = self.host.adapter.profile
+        directory = self.host.artifacts.paths.root_dir / "runtime" / "terminals"
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        hook_file = directory / f"stop-{key}.jsonl"
+        hook_file.write_text("")
+        hook_file.chmod(0o600)
+        hook = [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file)))}]}]
+        settings_path = directory / f"settings-{key}.json"
+        _private_json(settings_path, {"hooks": {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook}})
+        user = getattr(self.host.adapter, "user_claude", None)
+        cli = self.host.adapter.cli() if hasattr(self.host.adapter, "cli") else profile.cli_path
+        argv = [str(cli), "--resume", session_id, "--settings", str(settings_path)]
+        if reporting is not None:
+            argv += ["--mcp-config", str(reporting), "--append-system-prompt", LINKED_SESSION_NOTE]
+        # Exactly the user's own Claude: their environment and default config directory (where its login lives).
+        env = user.environment() if user is not None else {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "HOME") if k in os.environ}
+        if self.user_claude_dir is not None:
+            env["CLAUDE_CONFIG_DIR"] = str(self.user_claude_dir)
+        env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor", **NO_SELF_UPDATE})
+        process, master = self._pty_process(argv, workspace, env)
+        terminal = Terminal(key, title, None, process, master, hook_file, str(self.claude_dir()))
+        terminal.session_id, terminal.user_engaged, terminal.prompted = session_id, True, True
+        terminal.idle = True
+        self.terminals[key] = terminal
+        return terminal
+
+    def _pty_process(self, argv, cwd, env):
+        master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
+
+        def controlling_tty():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                   preexec_fn=controlling_tty, close_fds=True)
+        os.close(slave)
+        os.set_blocking(master, False)
+        return process, master
+
+    def _spawn(self, key, title, request, context, prompt="", instructions=""):
+        store, clock = self.host.store, self.host.clock
+        with store.transaction() as connection:
+            connection.execute("UPDATE runs SET state='running',started_at=? WHERE run_id=?",
+                               (clock.now().isoformat(), request.run_id))
+        spec = self.host.adapter.build_launch(request, context)
+        argv, skip = [], False
+        for part in spec.argv:
+            if skip:
+                skip = False
+            elif part in PRINT_ONLY_OPTIONS:
+                skip = True
+            elif part not in PRINT_ONLY_FLAGS:
+                argv.append(part)
+        settings_path = Path(argv[argv.index("--settings") + 1])
+        home = settings_path.parent  # Attention's own per-agent files; the Claude config stays the user's
+        hook_file = home / f"stop-{request.run_id}.jsonl"
+        hook_file.write_text("")
+        hook_file.chmod(0o600)
+        if getattr(request, "tool", "claude") == "codex":
+            return self._spawn_codex(key, title, request, argv, spec, home, hook_file, prompt, instructions)
+        settings = json.loads(settings_path.read_text())
+        hook = [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file)))}]}]
+        settings["hooks"] = {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook}
+        settings["skipDangerousModePermissionPrompt"] = True  # the bypass-mode confirmation defaults to "No, exit"
+        _private_json(settings_path, settings)
+        # Folder trust is the user's call: if Claude asks, the question shows in this tab and the Host waits.
+        master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
+        env = {**spec.env, "TERM": "xterm-256color", "COLORTERM": "truecolor", **NO_SELF_UPDATE}
+
+        def controlling_tty():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        process = subprocess.Popen(argv, cwd=spec.cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                   preexec_fn=controlling_tty, close_fds=True)
+        os.close(slave)
+        os.set_blocking(master, False)
+        self.host.supervisor.process_registry.register(request.run_id, "cli", process.pid)
+        terminal = Terminal(key, title, request, process, master, hook_file, str(home))
+        self._refresh_lease(terminal, insert=True)
+        return terminal
+
+    def _spawn_codex(self, key, title, request, claude_argv, spec, home, hook_file, prompt, instructions):
+        """The same task session on Codex: its own command line, the reporting tools and the run's folder from the
+        launch Attention prepared for Claude (that build also checks the run's authority)."""
+        from attention.agents import codex
+        user = getattr(self.host.adapter, "user_claude", None)
+        env = user.environment() if user is not None else dict(os.environ)
+        cli = codex.find(env)
+        if cli is None:
+            raise ValueError("Codex isn't installed: no `codex` command in the user's Terminal")
+        session = request.session_id if request.session_id and codex.session_file(env, request.session_id) else None
+        mcp = Path(claude_argv[claude_argv.index("--mcp-config") + 1])
+        hooks, note, skills_off = None, None, []
+        from attention.secretary_kit import codex_shared_skills
+        kit = getattr(self.host, "kit", None)
+        if request.role == "main" and kit is not None:
+            skills_off = kit.codex_launch(spec.cwd)   # the Skills the user ticked for the secretary
+        elif Path(spec.cwd) == self.host.artifacts.paths.workspace_root():
+            skills_off = codex_shared_skills(spec.cwd)  # the secretary's own Skills sit in this shared folder
+        if request.role == "main":
+            # The secretary: its rules and the user's persona as instructions, and Attention's trusted hooks so Host
+            # messages show one line on screen with the details as hidden context (as on Claude).
+            prompt_file = claude_argv[claude_argv.index("--system-prompt-file") + 1] if "--system-prompt-file" in claude_argv else None
+            note = Path(prompt_file).read_text(encoding="utf-8") if prompt_file else ""
+            if getattr(request, "hooks", True):
+                hooks = codex.hook_wrapper(self.host.artifacts.paths.root_dir)
+        argv = codex.argv(cli, spec.cwd, mcp, hook_file, session_id=session, instructions=instructions,
+                          prompt=prompt, project=bool(getattr(request, "project", False)), hooks=hooks, note=note,
+                          skills_off=skills_off)
+        env = {**env, "ATTENTION_HOOK_FILE": str(hook_file)}
+        master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
+
+        def controlling_tty():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        process = subprocess.Popen(argv, cwd=spec.cwd, env={**env, "TERM": "xterm-256color", "COLORTERM": "truecolor"},
+                                   stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_tty, close_fds=True)
+        os.close(slave)
+        os.set_blocking(master, False)
+        self.host.supervisor.process_registry.register(request.run_id, "cli", process.pid)
+        terminal = Terminal(key, title, request, process, master, hook_file, str(home))
+        terminal.session_id = session
+        terminal.codex_hooks = hooks is not None
+        self._refresh_lease(terminal, insert=True)
+        return terminal
+
+    def _refresh_lease(self, terminal, insert=False):
+        from attention.runtime.supervisor import process_identity
+        if terminal.request is None:
+            return  # the user's own session is not a Host-managed run
+        clock = self.host.clock
+        until = (clock.now() + timedelta(seconds=self.host.supervisor.quota.settings.run_timeout_seconds)).isoformat()
+        with self.host.store.transaction() as connection:
+            connection.execute("UPDATE runs SET lease_until=? WHERE run_id=?", (until, terminal.run_id))
+            if insert:
+                connection.execute(
+                    "INSERT INTO session_leases(session_key,owner,expires_at,pid,process_identity) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(session_key) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at,"
+                    "pid=excluded.pid,process_identity=excluded.process_identity",
+                    ("terminal:" + terminal.key, terminal.run_id, until, terminal.process.pid,
+                     process_identity(terminal.process.pid)),
+                )
+            else:
+                connection.execute("UPDATE session_leases SET expires_at=? WHERE owner=?", (until, terminal.run_id))
+
+    # ---- running ----------------------------------------------------------------------------------
+    def poll(self):
+        for terminal in list(self.terminals.values()):
+            if terminal.process is None:
+                continue
+            self._drain(terminal)
+            self._read_hooks(terminal)
+            self._compact_hook_log(terminal)
+            if terminal.process.poll() is not None:
+                self._finish(terminal)
+            elif terminal.closing_since is not None:
+                self._hurry(terminal)
+            if (terminal.user_draft_pending and not getattr(terminal, "draft", "").strip()
+                    and time.time() - getattr(terminal, "submitted_at", 0.0) > SUBMIT_GRACE):
+                terminal.user_draft_pending = False   # an Enter that started no turn (a /command, a menu choice)
+            else:
+                self._refresh_lease(terminal)
+                self._retry_submit(terminal)
+                self._maybe_close(terminal)
+
+    def request_close(self, key):
+        terminal = self.get(key)
+        if terminal is not None:
+            terminal.pending_close = True
+
+    def _maybe_close(self, terminal):
+        if terminal.key == SECRETARY:
+            return
+        now = time.time()
+        quiet = (terminal.idle or not terminal.prompted) and not terminal.awaiting_submit and not terminal.queue and not getattr(terminal,"user_draft_pending",False)
+        user_away = now - terminal.last_user_input > self.close_grace
+        idle_too_long = now - terminal.last_activity > self.idle_reclaim
+        # A secretary-run executor closes when the secretary says so; one the user talked to only after long inactivity.
+        wanted = idle_too_long if terminal.user_engaged else (terminal.pending_close or idle_too_long)
+        if quiet and user_away and wanted:
+            self.stop(terminal.key)
+
+    def _retry_submit(self, terminal):
+        """An Enter can be lost while the interface is still starting or digesting a long paste."""
+        if not terminal.awaiting_submit or time.time() < terminal.submit_deadline:
+            return
+        if terminal.last_user_input > terminal.submit_deadline - self.submit_timeout or terminal.submit_retries >= self.submit_retries:
+            terminal.awaiting_submit = False  # the user took over this input, or it keeps failing: stop pressing
+            return
+        terminal.submit_retries += 1
+        terminal.submit_deadline = time.time() + self.submit_timeout
+        self._press_enter(terminal)
+
+    def _press_enter(self, terminal):
+        os.write(terminal.master, b"\r")
+
+    def _screen_tail(self, terminal, size=3000) -> str:
+        text = bytes(terminal.buffer[-size:]).decode("utf-8", "replace")
+        return " ".join(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b.", " ", text).split())[-800:]
+
+    def _observe(self, terminal, chunk: bytes):
+        if getattr(terminal, "tool", "claude") == "codex" and not terminal.idle:
+            # Codex has no "turn failed" hook: its errors appear as a ■ line, e.g. "■ unexpected status 401 …".
+            error = CODEX_ERROR.search(chunk.decode("utf-8", "replace"))
+            if error:
+                terminal.idle = True
+                terminal.retry_after = time.time() + self.failure_pause
+                if self.on_turn_failure:
+                    self.on_turn_failure(terminal, error.group(0))
+        if getattr(terminal, "tool", "claude") == "codex":
+            from attention.agents.codex import TERMINAL_QUERIES
+            for query, answer in TERMINAL_QUERIES:
+                for _ in range(chunk.count(query)):
+                    try:
+                        os.write(terminal.master, answer)
+                    except OSError:
+                        pass
+        terminal.buffer.extend(chunk)
+        terminal.last_activity = time.time()
+        text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\s", "", chunk.decode("utf-8", "replace"))
+        terminal._tail = (terminal._tail + text)[-400:]
+        if LOGIN_SCREEN.search(terminal._tail) and hasattr(terminal, "awaiting_login"):
+            terminal.awaiting_login, terminal._tail = True, ""
+        elif TRUST_QUESTION.search(terminal._tail):
+            if getattr(terminal, "awaiting_login", False):
+                terminal.signed_in_here = True
+            terminal.awaiting_trust, terminal.awaiting_login, terminal._tail = True, False, ""
+        elif getattr(terminal, "awaiting_login", False) and SIGNED_IN.search(terminal._tail):
+            terminal.awaiting_login, terminal.signed_in_here, terminal._tail = False, True, ""   # signed in: at its input box
+        elif not terminal.idle and INTERRUPTED.search(terminal._tail):
+            # Esc stops a turn without a Stop hook: without this the session would look busy forever.
+            terminal.idle, terminal._tail = True, ""
+
+    def _drain(self, terminal):
+        while True:
+            try:
+                chunk = os.read(terminal.master, 65536)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+            if not chunk:
+                return
+            self._observe(terminal, chunk)
+            overflow = len(terminal.buffer) - BUFFER_LIMIT
+            if overflow > 0:
+                del terminal.buffer[:overflow]
+                terminal.base += overflow
+
+    def _compact_hook_log(self, terminal):
+        """Discard only fully consumed temporary hook bytes with no pending delivery.
+
+        Hold the same kernel lock as the hook writer. Never delete a receipt required
+        for recovery, a partial record, a model transcript, or an artifact.
+        """
+        if terminal.inflight or terminal.delivery_id or terminal.awaiting_submit:
+            return
+        path=Path(terminal.hook_file)
+        try:
+            if path.stat().st_size<=2*1024*1024 or path.with_suffix(".pending.json").exists():return
+            with self.host.store.transaction() as connection:
+                for row in connection.execute("SELECT value_json FROM settings WHERE key LIKE 'terminal_delivery:%'"):
+                    if json.loads(row[0]).get("hook_file")==str(path):return
+            import stat
+            lock=os.open(path.with_suffix(".lock"),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                if path.with_suffix(".pending.json").exists():return
+                log=os.open(path,os.O_RDWR|os.O_NOFOLLOW)
+                try:
+                    info=os.fstat(log)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode & 0o077 or info.st_size!=terminal.hook_offset:return
+                    os.ftruncate(log,0);terminal.hook_offset=0
+                finally:os.close(log)
+            finally:os.close(lock)
+        except (OSError,ValueError,TypeError):
+            return
+
+    def _read_hooks(self, terminal):
+        try:
+            with open(terminal.hook_file, "rb") as stream:
+                stream.seek(terminal.hook_offset)
+                data = stream.read(2*1024*1024)
+        except OSError:
+            return
+        complete = data.rfind(b"\n")
+        if complete < 0:
+            return
+        terminal.hook_offset += complete + 1
+        for line in data[:complete].splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if getattr(terminal, "tool", "claude") == "codex":
+                from attention.agents.codex import turn_ended
+                payload = turn_ended(payload) or payload
+            if payload.get("hook_event_name") == "UserPromptSubmit":
+                terminal.idle = False  # a turn really started
+                exact = " ".join(str(payload.get("prompt", "")).split()) in terminal.injected
+                receipt = (terminal.host_delivery_id is not None
+                           and payload.get("attention_delivery_id") == terminal.host_delivery_id)
+                host_typed = exact or receipt
+                if not host_typed:terminal.user_draft_pending=False
+                if isinstance(payload.get("session_id"), str):
+                    terminal.session_id = payload["session_id"]
+                    self._record_session(terminal)
+                if host_typed:
+                    self.deliveries.phase(terminal.delivery_id, "submitted")
+                    terminal.awaiting_submit = False
+                    terminal.host_delivery_id = None
+                self._record_prompt(terminal, payload.get("prompt"), host_typed)
+                continue
+            # StopFailure: the turn ended on an API error (e.g. the gateway was unreachable). It is over all the same;
+            # without it the session would look busy forever. What it was given is not replayed (it may have acted).
+            failed = payload.get("hook_event_name") == "StopFailure"
+            if payload.get("hook_event_name") != "Stop" and not failed:
+                continue
+            if terminal.session_id is not None and payload.get("session_id") != terminal.session_id:
+                continue
+            if payload.get("turn_id"):
+                if payload["turn_id"] == terminal.last_turn:
+                    continue
+                terminal.last_turn = payload["turn_id"]
+            terminal.idle = True
+            if failed:
+                terminal.retry_after = time.time() + self.failure_pause  # don't hammer a model service that just failed
+                if self.on_turn_failure:
+                    self.on_turn_failure(terminal, str(payload.get("error") or payload.get("message") or "") + " " + self._screen_tail(terminal))
+            terminal.turns += 1
+            terminal.last_activity = time.time()
+            if terminal.inflight:
+                if terminal.delivery_id:
+                    if not self.deliveries.complete(terminal.delivery_id):
+                        self.deliveries.recover({t.run_id for t in self.terminals.values() if t.alive() and t is not terminal})
+                    terminal.delivery_id = None
+                else:  # a claim without a delivery record; recovery never blindly retries it
+                    self.host.store.finish_events(terminal.inflight, "terminal")
+                terminal.inflight = []
+            if isinstance(payload.get("session_id"), str):
+                terminal.session_id = payload["session_id"]
+                self._record_session(terminal)
+            if self.on_turn_end and not failed:
+                self.on_turn_end(terminal, payload)
+
+    def _record_session(self, terminal):
+        with self.host.store.transaction() as connection:
+            connection.execute("UPDATE runs SET session_id=? WHERE run_id=?", (terminal.session_id, terminal.run_id))
+            if terminal.key == SECRETARY:
+                connection.execute("UPDATE secretary_sessions SET session_id=?,updated_at=? WHERE secretary_id='personal'",
+                                   (terminal.session_id, self.host.clock.now().isoformat()))
+
+    def _finish(self, terminal):
+        self._drain(terminal)
+        self._read_hooks(terminal)
+        terminal.exit_code = terminal.process.returncode if terminal.process.returncode is not None else -signal.SIGKILL
+        terminal.process = None
+        if terminal.inflight:
+            if terminal.delivery_id:
+                self.deliveries.recover({t.run_id for t in self.terminals.values() if t.alive()})
+                terminal.delivery_id = None
+            else:  # a claim without a delivery record
+                with self.host.store.transaction() as connection:
+                    for ident in terminal.inflight:
+                        connection.execute("UPDATE inbox_events SET state='pending',claimed_by=NULL "
+                                           "WHERE event_id=? AND claimed_by='terminal' AND state='claimed'", (ident,))
+            terminal.inflight = []
+        try:
+            os.close(terminal.master)
+        except OSError:
+            pass
+        if terminal.request is None:
+            return
+        supervisor = self.host.supervisor
+        supervisor._set_state(terminal.run_id, "succeeded" if terminal.exit_code in (0, -signal.SIGTERM, -signal.SIGINT) else "failed")
+        supervisor.quota.release(terminal.run_id)
+        with self.host.store.transaction() as connection:
+            connection.execute("DELETE FROM session_leases WHERE owner=?", (terminal.run_id,))
+            for row in connection.execute("SELECT key,value_json FROM settings WHERE key=?",
+                                          ("owned_process:cli:" + terminal.run_id,)).fetchall():
+                value = json.loads(row[1])
+                value["state"] = "terminated"
+                connection.execute("UPDATE settings SET value_json=? WHERE key=?", (encode(value), row[0]))
+
+    # ---- user and Host input ----------------------------------------------------------------------
+    def read(self, key, after=0):
+        self.poll()
+        terminal = self.terminals.get(key)
+        if terminal is None:
+            raise KeyError(key)
+        start = max(after, terminal.base)
+        data = bytes(terminal.buffer[start - terminal.base:])
+        return {"offset": terminal.base + len(terminal.buffer), "start": start, "data": data,
+                "truncated": after < terminal.base, "open": terminal.alive()}
+
+    def write(self, actor, key, data: bytes):
+        if actor.kind != "user":
+            raise PermissionError("Only the user types into a terminal")
+        terminal = self.get(key)
+        if terminal is None:
+            raise ValueError("Terminal is not open")
+        if terminal.host_delivery_id is not None:
+            from attention.agents.terminal_hook import discard_pending
+            discard_pending(terminal.hook_file)
+            terminal.host_delivery_id = None
+            terminal.injected = []
+            terminal.awaiting_submit = False  # do not retry Enter into a user's new draft
+        terminal.last_user_input = terminal.last_activity = time.time()
+        _track_draft(terminal, data)
+        sent, deadline = 0, time.monotonic() + 2.0
+        try:
+            while sent < len(data):
+                try:
+                    count = os.write(terminal.master, data[sent:])
+                    if count <= 0:
+                        raise OSError("Terminal write stalled")
+                    sent += count
+                except BlockingIOError:
+                    import select
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([], [terminal.master], [], remaining)[1]:
+                        raise OSError("Terminal write deadline")
+        except OSError:
+            raise ValueError("Terminal input delivery unknown; verify before entering it again") from None
+        if getattr(terminal, "awaiting_login", False):
+            terminal.user_draft_pending = False
+            return  # typing on the sign-in screen is not a message to the agent
+        if terminal.awaiting_trust:
+            if b"\r" in data:
+                terminal.awaiting_trust = False  # answering the folder-trust question is not a message to the agent
+                terminal.user_draft_pending=False
+            return
+        if getattr(terminal, "tool", "claude") == "codex" and not getattr(terminal, "codex_hooks", False):
+            # No submit hook: real text typed before an Enter starts a turn; notify ends it.
+            before = data.split(b"\r")[0] if b"\r" in data else data
+            visible = re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b.|[\x00-\x1f\x7f]", b"", before)
+            terminal.typed = (terminal.typed + visible.decode("utf-8", "replace"))[-200:]
+            if b"\r" in data:
+                # A /command (/model, /status…) opens a menu or changes a setting; it is not a turn for the model.
+                if terminal.typed.strip() and not terminal.typed.lstrip().startswith("/"):
+                    terminal.idle = False
+                    if terminal.role == "worker" and getattr(self.host, "initiatives", None) is not None:
+                        self.host.initiatives.user_typed(terminal.key)   # talking to the secretary's own research = taking it over
+                terminal.typed, terminal.user_draft_pending = "", False
+        if b"\r" in data:
+            # Not "busy" yet: an Enter may submit nothing (empty line, a /command, a menu choice). Claude's
+            # UserPromptSubmit hook marks the turn as started.
+            terminal.prompted = True
+            self.engage(terminal)
+
+    def resize(self, actor, key, cols, rows):
+        if actor.kind != "user":
+            raise PermissionError("Only the user resizes a terminal")
+        terminal = self.get(key)
+        if terminal is None or not (10 <= cols <= 500 and 5 <= rows <= 200):
+            raise ValueError("Invalid terminal or size")
+        fcntl.ioctl(terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        if terminal.process:
+            try:
+                os.killpg(terminal.process.pid, signal.SIGWINCH)
+            except OSError:
+                pass
+
+    def _record_prompt(self, terminal, prompt, host_typed):
+        """Keep what the user typed themself as a user message, so it can later back an action that needs the
+        user's word (marking work done). Anything the Host typed in is never recorded this way."""
+        if not isinstance(prompt, str):
+            return
+        text = " ".join(prompt.split())
+        if text in terminal.injected:
+            terminal.injected.remove(text)
+            return
+        if host_typed or not text:
+            return
+        if terminal.role == "worker" and getattr(self.host, "initiatives", None) is not None:
+            self.host.initiatives.user_typed(terminal.key)   # talking to the secretary's own research = taking it over
+        from attention.contracts import ActorContext, RuntimeEvent
+        ident = str(uuid4())
+        event = RuntimeEvent(event_id=ident, source="user", source_key="typed:" + ident, kind="user.typed",
+                             payload={"text": prompt[:4000], "terminal": terminal.key}, created_at=self.host.clock.now())
+        try:
+            self.host.store.ingest(event, ActorContext(kind="user", actor_id="terminal:" + terminal.key))
+            with self.host.store.transaction() as connection:  # the agent already has it; nothing to deliver
+                connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
+                                   (self.host.clock.now().isoformat(), ident))
+        except (OSError, ValueError):
+            pass
+
+    def can_inject(self, key):
+        terminal = self.get(key)
+        now = time.time()
+        if terminal is None or getattr(terminal,"user_draft_pending",False) or now - terminal.opened_at < self.startup_grace:
+            return False
+        if now - terminal.last_user_input < self.typing_grace:
+            return False
+        if terminal.awaiting_trust or getattr(terminal, "awaiting_login", False):
+            return False  # never type into the "trust this folder?" question or the sign-in screen
+        if now < terminal.retry_after:
+            return False  # its last turn failed on a model-service error: give the service a moment
+        if not terminal.prompted and (not terminal.buffer or now - terminal.last_activity < 1.0):
+            return False  # a fresh session: wait until its first screen has settled (a trust question may be on it)
+        # A fresh session is waiting for its first prompt; afterwards only the Stop hook marks it idle.
+        return terminal.idle or not terminal.prompted
+
+    async def inject(self, key, text, event_ids=(), note: str | None = None):
+        """Type `text` in and submit it. With `note`, the screen shows only `text` (keep it one short line) and
+        Claude receives `note` as hidden context when the prompt is submitted."""
+        terminal = self.get(key)
+        if terminal is None:
+            raise ValueError("Terminal is not open")
+        if getattr(terminal, "tool", "claude") == "codex" and not terminal.codex_hooks and note:
+            text, note = text + "\n\n" + note, None
+        if note:
+            terminal.host_delivery_id = _pending_note(terminal, text, note)
+        terminal.prompted = True
+        terminal.inflight.extend(event_ids)
+        self.deliveries.phase(terminal.delivery_id, "sending", terminal.host_delivery_id)
+        terminal.injected = (terminal.injected + [" ".join(text.split())])[-20:]
+        # Bracketed paste: long text is one paste, and the Enter that follows submits it instead of adding a newline.
+        os.write(terminal.master, b"\x1b[200~" + " ".join(text.split()).encode("utf-8") + b"\x1b[201~")
+        await asyncio.sleep(0.5)
+        terminal.awaiting_submit, terminal.submit_retries = True, 0
+        terminal.submit_deadline = time.time() + self.submit_timeout
+        self._press_enter(terminal)
+        terminal.idle = False
+        if getattr(terminal, "tool", "claude") == "codex" and not terminal.codex_hooks:
+            terminal.awaiting_submit = False
+            self.deliveries.phase(terminal.delivery_id, "submitted")
+
+    async def deliver_queued(self):
+        """Type each terminal's next queued message (handoffs, follow-ups) once it is idle."""
+        for terminal in list(self.terminals.values()):
+            if terminal.queue and self.can_inject(terminal.key):
+                message = terminal.queue.pop(0)
+                if isinstance(message, tuple):
+                    await self.inject(terminal.key, message[0], note=message[1])
+                else:
+                    await self.inject(terminal.key, message)
+
+    # ---- closing ----------------------------------------------------------------------------------
+    def close(self, actor, key):
+        if actor.kind != "user":
+            raise PermissionError("Only the user closes a terminal here")
+        if key == SECRETARY:
+            raise ValueError("The secretary stays resident; its terminal cannot be closed")
+        if getattr(self.host, "initiatives", None) is not None:
+            self.host.initiatives.user_closed(key)   # closing the secretary's own research before it delivered = declining it
+        self.stop(key)
+
+    def stop(self, key):
+        """Ask a terminal's Claude to exit without waiting here: poll() finishes it once it is gone.
+
+        Claude can take a few seconds to exit (its own exit hooks, flushing the transcript); waiting for that
+        here would freeze the whole Host, including what the user types into other terminals.
+        """
+        terminal = self.terminals.get(key)
+        if terminal is None or terminal.process is None or terminal.closing_since is not None:
+            return
+        terminal.closing_since = time.monotonic()
+        terminal.queue.clear()
+        try:
+            os.killpg(terminal.process.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        if terminal.process.poll() is not None:
+            self._finish(terminal)
+
+    def _hurry(self, terminal):
+        """A terminal asked to exit that is still running after the grace period is killed."""
+        if time.monotonic() - terminal.closing_since < self.exit_grace:
+            return
+        try:
+            os.killpg(terminal.process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def _settle_closing(self, key):
+        """Reopening a terminal that is still exiting: let the old process finish first, never run two at once."""
+        terminal = self.terminals.get(key)
+        if terminal is not None and terminal.process is not None and terminal.closing_since is not None:
+            self.close_now(key)
+
+    def close_now(self, key=None):
+        for terminal in list(self.terminals.values()):
+            if key is not None and terminal.key != key or terminal.process is None:
+                continue
+            try:
+                os.killpg(terminal.process.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                terminal.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(terminal.process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    terminal.process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    import errno
+                    try:os.getpgid(terminal.process.pid)
+                    except OSError as error:
+                        if error.errno!=errno.ESRCH:raise PermissionError("Terminal stop not confirmed") from None
+                        # Another owned-process waiter can reap this direct child.
+                        # ESRCH confirms absence; do not pretend a live process stopped.
+                    else:raise PermissionError("Owned terminal process did not stop; retain ownership for retry") from None
+            self._finish(terminal)
+
+    def forget(self, key):
+        self._settle_closing(key)
+        terminal = self.terminals.get(key)
+        if terminal and terminal.process is not None and terminal.process.poll() is not None:
+            self._finish(terminal)  # exited but not yet wrapped up: release what it held before dropping it
+        if terminal and terminal.process is None:
+            del self.terminals[key]
+
+
+def _hook_script(hook_file: Path) -> Path:
+    """Run a bounded JSON parser with the same trusted Python/backend as Attention."""
+    import sys
+    script = hook_file.with_suffix(".sh")
+    if getattr(sys, "frozen", False):
+        argv = [sys.executable, "terminal-hook", "--hook-file", str(hook_file)]
+    else:
+        argv = [sys.executable, "-I", str(Path(__file__).with_name("terminal_hook.py")), str(hook_file)]
+    script.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n", encoding="utf-8")
+    script.chmod(0o700)
+    return script
+
+
+def _pending_note(terminal, line: str, note: str) -> str:
+    import tempfile
+    pending = Path(terminal.hook_file).with_suffix(".pending.json")
+    delivery_id = str(uuid4())
+    body = {"delivery_id": delivery_id, "session_id": getattr(terminal, "session_id", None),
+            "prompt": " ".join(line.split()), "expires_at": time.time() + 60,
+            "output": {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}}}
+    fd, temporary = tempfile.mkstemp(prefix=pending.name + ".", dir=pending.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(body, stream, ensure_ascii=False)
+        os.replace(temporary, pending)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return delivery_id
+
+
+def screen_text(terminal) -> str:
+    """A terminal's recent output as plain text (escape sequences removed), e.g. to explain why it ended."""
+    raw = bytes(terminal.buffer[-8000:]).decode("utf-8", "replace")
+    return re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]", "", raw)
+
+
+def secretary_request(host, session_id):
+    workspace = host.artifacts.paths.workspace_root()  # shared with project-less executors: trusted once
+    workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return RunRequest(run_id=str(uuid4()), goal_id="__office__", role="main", cwd=workspace, grant_id="__office__",
+                      fence=1, input_event_ids=[], purpose="Interactive secretary terminal",
+                      profile_id=getattr(getattr(host.adapter, "profile", None), "profile_id", "current"),
+                      session_id=session_id)

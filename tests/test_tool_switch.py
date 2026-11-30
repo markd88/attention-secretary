@@ -1,0 +1,104 @@
+"""Switching the secretary's tool in Settings: only while it is idle, after a start check, then at once. A tool that
+wants the user to sign in shows its own sign-in screen in the secretary's tab, and Attention waits for it."""
+import json
+from pathlib import Path
+import sys
+import time
+
+import pytest
+
+from attention.agents import codex
+from attention.agents.terminals import SECRETARY
+from test_secretary_terminal import USER, office, screen, tick, wait_for  # noqa: F401  (fixture)
+
+
+def ready(host):
+    tick(host)
+    assert wait_for(lambda: "READY" in screen(host), host)
+    assert wait_for(lambda: not host.secretary_busy(), host)   # its first message delivered and answered
+    return host.terminals.get(SECRETARY)
+
+
+def test_focus_reports_and_arrow_keys_are_not_an_unsent_draft(office):
+    host, _ = office
+    terminal = ready(host)
+    host.terminals.write(USER, SECRETARY, b"\x1b[I\x1b[O\x1b[C\x1b[D")      # clicking the terminal, moving the cursor
+    assert not terminal.user_draft_pending
+    host.terminals.write(USER, SECRETARY, b"abc")
+    assert terminal.user_draft_pending
+    host.terminals.write(USER, SECRETARY, b"\x7f\x7f\x7f")                   # typed, then deleted
+    assert not terminal.user_draft_pending
+    host.terminals.write(USER, SECRETARY, b"\x1b[A")                         # recalled from history: a draft
+    assert terminal.user_draft_pending
+    host.terminals.write(USER, SECRETARY, b"\x15")                           # Ctrl-U cleared it
+    assert not terminal.user_draft_pending
+    host.terminals.write(USER, SECRETARY, b"/model\r")                       # an Enter that starts no turn
+    terminal.submitted_at -= 60
+    host.terminals.poll()
+    assert not terminal.user_draft_pending
+
+
+def test_switching_waits_until_the_secretary_is_idle_then_happens_at_once(office, monkeypatch):
+    from attention.goals.secretary import SecretaryBusy
+    host, _ = office
+    terminal = ready(host)
+    monkeypatch.setattr(type(host), "tools_available", lambda self: {"claude": True, "codex": True})
+    monkeypatch.setattr(type(host), "_codex_hooks_ready", lambda self: True)
+    terminal.idle, terminal.prompted = False, True                             # mid-turn
+    with pytest.raises(SecretaryBusy, match="空闲"):
+        host.set_task_tool(USER, "codex")
+    assert host.task_tool() == "claude"                                        # nothing saved
+    terminal.idle = True
+    host.set_task_tool(USER, "codex")
+    assert host.task_tool() == "codex"
+    assert wait_for(lambda: not terminal.alive(), host)                        # the secretary closed right away
+    assert host.terminals.last_secretary_start == 0.0                          # and reopens on Codex next tick
+
+
+def test_a_tool_that_does_not_start_is_not_switched_to(office, monkeypatch):
+    host, _ = office
+    ready(host)
+    monkeypatch.setattr(type(host), "tools_available", lambda self: {"claude": True, "codex": True})
+    host.preflight = type("P", (), {"check_tool": lambda self, tool: {"ok": False, "summary": "当前 0.100，需要 0.169 或更新。",
+                                                                       "fix": "在终端运行 `codex update`。"}})()
+    with pytest.raises(ValueError, match="codex update"):
+        host.set_task_tool(USER, "codex")
+    assert host.task_tool() == "claude"
+
+
+def test_the_sign_in_screen_waits_for_the_user(office):
+    host, _ = office
+    terminal = ready(host)
+    host.terminals._observe(terminal, "Choose how you want to use Codex. > 1. Sign in with ChatGPT".encode())
+    assert terminal.awaiting_login and not host.terminals.can_inject(SECRETARY)
+    assert host.terminals.listing()[0]["awaiting_login"] is True
+    host.terminals.write(USER, SECRETARY, b"\r")                               # choosing an option: not a message
+    assert terminal.awaiting_login and not terminal.prompted
+    host.terminals._observe(terminal, "› Ask Codex to do anything".encode())  # signed in, at the input box
+    assert not terminal.awaiting_login and terminal.signed_in_here
+
+
+FAKE_SIGN_IN = r'''
+import os, sys, time, tty
+tty.setraw(0)
+os.write(1, b"Welcome to Codex  1. Sign in with ChatGPT  Press enter to continue")
+time.sleep(30)
+'''
+
+
+def test_hook_trust_waits_for_sign_in(tmp_path):
+    fake = tmp_path / "codex"
+    fake.write_text("#!" + sys.executable + " -I\n" + FAKE_SIGN_IN)
+    fake.chmod(0o700)
+    started = time.monotonic()
+    assert codex.trust_own_hooks(fake, tmp_path, tmp_path / "hook", {"PATH": "/usr/bin"}, timeout=20) == "needs_login"
+    assert time.monotonic() - started < 10
+
+
+def test_codex_sign_in_is_needed_only_with_openai_itself(tmp_path):
+    from attention.agents.preflight import _uses_openai_sign_in
+    (tmp_path / ".codex").mkdir()
+    env = {"HOME": str(tmp_path)}
+    assert _uses_openai_sign_in(env)
+    (tmp_path / ".codex" / "config.toml").write_text('model_provider = "ferry"\n')
+    assert not _uses_openai_sign_in(env)
