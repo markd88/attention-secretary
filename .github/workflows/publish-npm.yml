@@ -1,0 +1,42 @@
+# Publish (or retry publishing) the npm installer for a version that is already released on GitHub.
+# The release workflow does this on its own; use this when only its npm step failed.
+name: publish-npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Released tag, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+      - name: Only publish what the signed GitHub release vouches for
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir signed
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -p release-manifest.sig -D signed
+          node -e "const fs=require('fs'),v=require('./packaging/npm/bin/release-verifier');v.verifyManifest(fs.readFileSync('signed/release-manifest.json'),fs.readFileSync('signed/release-manifest.sig'),require('./packaging/npm/release-trust.json'),{version:process.env.TAG})"
+          grep -q "\"version\": \"${TAG#v}\"" packaging/npm/package.json
+      - name: Publish the installer to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          cd packaging/npm
+          node -e "const f='package.json';const p=require('./'+f);p.attention.repository=process.env.GITHUB_REPOSITORY;require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+          cp ../../README.md README.md
+          npm publish --access public

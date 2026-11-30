@@ -43,3 +43,7 @@ App 只做 ad-hoc 签名，没有苹果开发者签名或公证，第一次打�
 - 轮换密钥：先发一个带新公钥的安装器，再用新 key_id 签之后的版本。
 - 私钥只放在作者自己的安全环境和上面的 GitHub Secret 里，不提交、不放进 App 或 npm 包。
 - 本地签名：`scripts/sign_release.js --directory <目录> --version <版本> --key-id <ID> --private-key <私钥文件>`，输出 `release-manifest.json`、`release-manifest.sig` 和 `SHA256SUMS`。
+
+## 只有 npm 那一步失败时
+
+GitHub Release 已经发出、只是 npm 没发上去（比如 token 过期）：换好 `NPM_TOKEN` 后，在 Actions 里手动运行 `publish-npm`，填入版本标签（如 `v0.1.0`）。它先核对这个 Release 的签名，再发布 npm 包。

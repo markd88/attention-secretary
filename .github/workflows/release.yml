@@ -89,7 +89,9 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --title "Attention ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          # A rerun after a later step failed: the release is already there, keep it.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" out/* --title "Attention ${GITHUB_REF_NAME#v}" --generate-notes
       - name: Publish the installer to npm
         if: ${{ env.NPM_TOKEN != '' }}
         env:
