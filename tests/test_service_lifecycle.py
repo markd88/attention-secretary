@@ -21,7 +21,7 @@ def start_service(case):
     env["PYTHONPATH"] = str(REPO / "src")
     process = subprocess.Popen([sys.executable, "-m", "attention.cli", "serve", "--root-dir", str(case.paths.root_dir)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     endpoint = case.paths.root_dir / "runtime" / "endpoint.json"
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30   # generous: CI Macs can be slow
     while time.monotonic() < deadline:
         if endpoint.exists():
             data = daemon.read_endpoint(endpoint)
@@ -35,7 +35,7 @@ def start_service(case):
             pytest.fail(f"Service exited: {stdout.decode()} {stderr.decode()}")
         time.sleep(.02)
     process.terminate()
-    process.communicate(timeout=5)
+    process.communicate(timeout=15)
     pytest.fail("Service did not publish an authenticated endpoint")
 
 
@@ -50,11 +50,11 @@ def service_request(data, path, body=None):
 def end_service(daemon, process, paths):
     try:
         daemon.stop(paths)
-        process.communicate(timeout=10)
+        process.communicate(timeout=30)
     finally:
         if process.poll() is None:
             process.terminate()
-            process.communicate(timeout=5)
+            process.communicate(timeout=15)
 
 
 def test_ui_exit_does_not_stop_host(case):
@@ -117,7 +117,7 @@ def test_stop_cannot_kill_unowned_process(case):
         assert process.poll() is None
     finally:
         process.terminate()
-        process.wait(timeout=5)
+        process.wait(timeout=15)
 
 
 @pytest.mark.parametrize("origin", ["https://remote.example", "http://localhost:90", "http://127.0.0.1:90/path", "http://token@127.0.0.1:90", "http://127.0.0.1:90#fragment"])

@@ -30,7 +30,7 @@ def test_stop_work_closes_owned_claude_not_external_and_preserves_view(office):
             assert view['service']['work_stopped'] is True
             assert client.post('/v1/control',headers=headers,json={'action':'start_work'}).status_code==200
             assert not stopped(host)
-    finally:external.terminate();external.wait(timeout=5)
+    finally:external.terminate();external.wait(timeout=15)
 
 
 def test_stop_failure_keeps_intent_and_does_not_signal_shutdown(case,monkeypatch):
@@ -69,8 +69,8 @@ def test_confirmed_shutdown_stops_actual_synthetic_service(case):
     from test_service_lifecycle import start_service,end_service
     daemon,process,data=start_service(case)
     try:
-        assert daemon.stop_confirmed(case.paths,timeout=10)["confirmed"] is True
-        process.communicate(timeout=5)
+        assert daemon.stop_confirmed(case.paths,timeout=30)["confirmed"] is True
+        process.communicate(timeout=15)
         assert process.poll() is not None
         assert daemon.stop_confirmed(case.paths)["confirmed"] is True
     finally:

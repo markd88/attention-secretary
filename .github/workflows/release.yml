@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false   # see both chips' results in one run
       matrix:
         include:
           - runner: macos-15         # Apple silicon
