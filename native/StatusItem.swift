@@ -96,8 +96,11 @@ final class StatusItem: NSObject {
                 if self.workStopped {
                     self.setStatus(stopConfirmed ? L("后台工作已停止，记录仍可查看") : L("后台停止未确认，Attention 尚未退出。请重试。"),.off);self.setPet(.sleep)
                 } else if setupFailed {
-                    // The user's Claude can't run the secretary right now; the window says why and offers "重新检查".
+                    // Attention can't start the user's tool (not there, too old); the window says why and offers "重新检查".
                     self.setStatus(L("秘书没能启动，打开工作窗口看原因"), .problem); self.setPet(.sleep)
+                } else if service["trouble"] is [String: Any] {
+                    // Signed out, quota, model…: the tool says what's wrong in the secretary's terminal.
+                    self.setStatus(L("秘书遇到问题，打开工作窗口看看"), .waiting); self.setPet(.attention)
                 } else if (service["awaiting_trust"] as? Bool) == true {
                     self.setStatus(L("需要你确认一次：到「秘书」页面信任文件夹"), .waiting); self.setPet(.attention)
                 } else if !online || model == "error" {

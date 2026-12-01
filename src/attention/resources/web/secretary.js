@@ -467,13 +467,14 @@
     } catch(error) { announce(error.message); }
     finally { button.textContent = t("检查更新"); button.disabled = !fresh; }
   });
-  // When the user's Claude can't run the secretary: what is wrong, how to fix it, and a way to check again.
   // Welcome screen. Steps 1-2 (working folder, background service) run in the Mac app before this page exists;
-  // this page continues at step 3. It also shows up later whenever the user's Claude can't run the secretary.
+  // this page continues at step 3. It also shows up later when Attention can't start the user's tool (not there, too
+  // old). Sign-in and model problems are the tool's own: they show in the secretary's terminal (see renderTrouble).
   // Shown as a checklist: done steps get a tick, the current one spins, a failed one gets a cross with the fix under it.
-  const WELCOME_STEPS = localized(["准备工作目录","启动本地后台","选择 AI 工具","检查版本和登录","试着调用一次模型","叫醒秘书"]);
-  const STEP_OF_CHECK = {installed: 4, version: 4, login: 4, expiry: 4, model: 5};
-  const FAIL_TITLE = localized({installed: "没找到 Claude Code", version: "Claude Code 版本太旧", login: "Claude Code 还没登录", expiry: "登录已经过期", model: "没能调用模型"});
+  const WELCOME_STEPS = localized(["准备工作目录","启动本地后台","选择 AI 工具","检查版本","叫醒秘书"]);
+  const LAST_STEP = WELCOME_STEPS.length;
+  const STEP_OF_CHECK = {installed: 4, version: 4};
+  const FAIL_TITLE = {installed: "没找到 {tool}", version: "{tool} 版本太旧"};
   const welcome = {mode: null, dismissed: null};   // mode: running | failed | trust | login | ready
   let toolChecking = false;   // Settings › AI 工具: a switch is being checked
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -508,9 +509,10 @@
   }
   function failedCheck(report) { return (report?.checks || []).find(check => !check.ok); }
   function welcomeFail(report) {
-    const check = failedCheck(report), n = check ? (STEP_OF_CHECK[check.id] || 6) : 6;
+    const check = failedCheck(report), n = check ? (STEP_OF_CHECK[check.id] || LAST_STEP) : LAST_STEP;
+    const tool = office?.task_tool === "codex" ? "Codex" : "Claude Code";
     welcome.mode = "failed"; welcomeShow();
-    welcomeStep(n, check ? t(FAIL_TITLE[check.id] || "检查没有通过。") : t("{name}没能启动",{name: office?.secretary_name || t("秘书")}), "failed");
+    welcomeStep(n, check ? t(FAIL_TITLE[check.id] || "检查没有通过。",{tool}) : t("{name}没能启动",{name: office?.secretary_name || t("秘书")}), "failed");
     const detail = $("welcome-detail");
     const why = node("p"); why.append(inlineMarkdown(report?.summary || t("检查没有通过。"))); detail.append(why);
     if(report?.fix) { const fix = node("p"); fix.append(node("strong", t("怎么解决：")), inlineMarkdown(report.fix)); detail.append(fix); }
@@ -520,20 +522,20 @@
   }
   function welcomeTrust() {
     welcome.mode = "trust"; welcomeShow();
-    welcomeStep(6, t("需要你确认一次"), "waiting");
+    welcomeStep(LAST_STEP, t("需要你确认一次"), "waiting");
     $("welcome-detail").append(node("p", t("到「{name}」页面，在终端里选 “Yes, I trust this folder”，按回车。之后不用再确认。",{name: office?.secretary_name || t("秘书")})));
     welcomeAction(t("去确认"), () => { welcome.mode = "confirming"; welcomeHide(); openTerminal("secretary"); });
   }
   function welcomeLogin(tool) {
     const name = tool === "codex" ? "Codex" : "Claude Code";
     welcome.mode = "login"; welcomeShow();
-    welcomeStep(6, t("需要先登录 {tool}",{tool: name}), "waiting");
+    welcomeStep(LAST_STEP, t("需要先登录 {tool}",{tool: name}), "waiting");
     $("welcome-detail").append(node("p", t("到「{name}」页面，在终端里按提示登录 {tool}。登录好之后秘书会自己接着干活。",{name: office?.secretary_name || t("秘书"), tool: name})));
     welcomeAction(t("去登录"), () => { welcome.mode = "confirming"; welcomeHide(); openTerminal("secretary"); });
   }
   function welcomeReady() {
     welcome.mode = "ready"; welcomeShow();
-    welcomeStep(6, t("准备好了"), "done");
+    welcomeStep(LAST_STEP, t("准备好了"), "done");
     welcomeAction(t("进入"), async () => {
       try { await json("/v1/onboarding/done",{}); status.service.onboarded = true; } catch(error) { announce(error.message); }
       welcome.mode = null; welcomeHide(); showPage("terminal");
@@ -581,13 +583,10 @@
       welcomeStep(3);
       if(!status?.service?.onboarded) await welcomeChooseTool();   // first run only; later it's in Settings
       welcomeStep(4);
-      const quick = await json("/v1/setup/check",{model: false});
+      const checked = await json("/v1/setup/check",{});
       await pause(300);
-      if(failedCheck(quick)) return welcomeFail(quick);
+      if(!checked.ok) return welcomeFail(checked);
       welcomeStep(5);
-      const full = await json("/v1/setup/check",{});
-      if(!full.ok) return welcomeFail(full);
-      welcomeStep(6);
       for(let waited = 0; waited < 90000; waited += 1500) {   // the secretary starts within a few seconds
         if(waited === 6000) $("welcome-detail").append(node("p", t("秘书第一次启动要多等一会儿"), "subtle"));
         const data = await json("/v1/terminals");
@@ -652,7 +651,25 @@
     document.querySelector('[data-page="terminal"]').textContent = name;
     if(document.activeElement !== $("secretary-name") && !$("secretary-name").dataset.edited) $("secretary-name").value = name;
   }
+  // The secretary hit something only the user can sort out (signed out, quota, model, policy, or it keeps exiting).
+  // Attention doesn't diagnose it: the tool explains itself in the secretary's terminal, so the banner leads there.
+  function renderTrouble() {
+    const trouble = status?.service?.trouble, root = $("trouble");
+    root.hidden = !trouble;
+    if(!trouble) { root.dataset.key = ""; return; }
+    const key = JSON.stringify([lang, trouble.since, trouble.other_tool]);
+    if(root.dataset.key === key) return;
+    root.dataset.key = key; root.replaceChildren();
+    const text = node("span", t("{name}遇到问题，没法继续工作。", {name: office?.secretary_name || t("秘书")}));
+    if(trouble.other_tool) text.append(document.createTextNode(" " + t("也可以在设置里换成 {tool}。", {tool: trouble.other_tool})));
+    const look = node("button", t("去看看"), "primary"); look.type = "button";
+    look.addEventListener("click", () => openTerminal("secretary"));
+    root.append(text, look);
+  }
   function renderServiceNotice() {
+    renderTrouble();
+    // Work paused (an explicit stop, or an update that paused it) says so; it isn't a model problem.
+    if(status.service.work_stopped) { announce(t("工作已暂停，秘书和执行者都停着。重新打开 Attention 就会继续。")); return; }
     announce(status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。") : status.service.model_state === "disabled" ? t("已选择模型，但后台尚未允许调用，秘书离线。") : status.service.model_state === "error" ? t("上一轮执行未完成，已收到的输入和记录都保留着。请查看待决策事项。") : "");
   }
   async function refresh() {

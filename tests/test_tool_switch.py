@@ -93,12 +93,3 @@ def test_hook_trust_waits_for_sign_in(tmp_path):
     started = time.monotonic()
     assert codex.trust_own_hooks(fake, tmp_path, tmp_path / "hook", {"PATH": "/usr/bin"}, timeout=20) == "needs_login"
     assert time.monotonic() - started < 10
-
-
-def test_codex_sign_in_is_needed_only_with_openai_itself(tmp_path):
-    from attention.agents.preflight import _uses_openai_sign_in
-    (tmp_path / ".codex").mkdir()
-    env = {"HOME": str(tmp_path)}
-    assert _uses_openai_sign_in(env)
-    (tmp_path / ".codex" / "config.toml").write_text('model_provider = "ferry"\n')
-    assert not _uses_openai_sign_in(env)

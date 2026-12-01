@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from attention.agents.preflight import Preflight, classify
+from attention.agents.preflight import Preflight
 from attention.agents.user_claude import ENV_MARK, CLI_MARK, UserClaude
 
 
@@ -48,58 +48,21 @@ class StaticUser:
         return "chosen"
 
 
-def check(tmp_path, fake, user=None, call_model=True):
-    return Preflight(user or StaticUser(), tmp_path, run=fake).check(call_model=call_model)
+def check(tmp_path, fake, user=None):
+    return Preflight(user or StaticUser(), tmp_path, run=fake).check()
 
 
 def failed(report):
     return next(item for item in report["checks"] if not item["ok"])
 
 
-@pytest.mark.parametrize("payload", [[], "bad", None, 1, {"result":"OK"}, {"is_error":0,"result":"OK"}, {"is_error":False,"result":""}])
-def test_non_object_model_reply_is_unknown_failure_not_crash(tmp_path,payload):
-    fake=FakeClaude(call={"returncode":0,"stdout":json.dumps(payload),"stderr":""})
-    report=check(tmp_path,fake)
-    assert not report['ok'] and failed(report)['failure_category']=='unknown'
-
-
-def test_model_timeout_has_structured_category_without_error_text_classification(tmp_path):
-    fake=FakeClaude()
-    def run(argv,**kwargs):
-        if '-p' in argv:raise subprocess.TimeoutExpired(argv,120)
-        return fake(argv,**kwargs)
-    report=check(tmp_path,run)
-    assert failed(report)['failure_category']=='start_timeout'
-
-
-def test_all_good(tmp_path):
-    fake = FakeClaude()
+def test_all_good_only_asks_for_the_version(tmp_path):
+    """Attention only checks what it can know itself: the command is there and recent enough. Sign-in and the model
+    are Claude's own business, so nothing else is run (no auth status, no model call)."""
+    fake = FakeClaude(status={"loggedIn": False})
     report = check(tmp_path, fake)
-    assert report["ok"] and [c["id"] for c in report["checks"]] == ["installed", "version", "login", "model"]
-    call = fake.seen[-1][0]   # the model check launches like the secretary: settings skipped, connection carried
-    assert call[call.index("--setting-sources") + 1] == "" and call[call.index("--model") + 1] == "chosen"
-
-
-@pytest.mark.parametrize("status", [{}, [], "bad", {"loggedIn": "true"}])
-def test_malformed_login_is_unknown_without_model_call(tmp_path, status):
-    fake = FakeClaude(status=status)
-    report = check(tmp_path, fake, call_model=False)
-    assert report["ok"] is False
-    assert next(c for c in report["checks"] if c["id"] == "login")["level"] == "unknown"
-    assert not any("-p" in args for args, _ in fake.seen)
-
-
-def test_unknown_login_can_be_verified_by_explicit_call(tmp_path):
-    fake = FakeClaude(status={})
-    report = check(tmp_path, fake, call_model=True)
-    assert report["ok"] is True
-    assert next(c for c in report["checks"] if c["id"] == "login")["level"] == "unknown"
-    assert next(c for c in report["checks"] if c["id"] == "model")["ok"] is True
-
-
-def test_naive_expiry_is_unknown_not_a_crash(tmp_path):
-    report = check(tmp_path, FakeClaude(status={"loggedIn":True,"loginExpiresAt":"2026-11-30T10:00:00"}),call_model=False)
-    assert next(c for c in report["checks"] if c["id"] == "expiry")["level"] == "unknown"
+    assert report["ok"] and [c["id"] for c in report["checks"]] == ["installed", "version"]
+    assert [argv[1:] for argv, _ in fake.seen] == [["--version"]]
 
 
 def test_not_installed(tmp_path):
@@ -110,43 +73,6 @@ def test_not_installed(tmp_path):
 def test_too_old(tmp_path):
     report = check(tmp_path, FakeClaude(version="1.0.90 (Claude Code)"))
     assert failed(report)["id"] == "version" and "claude update" in failed(report)["fix"]
-
-
-def test_not_signed_in_does_not_stop_the_secretary(tmp_path):
-    """Claude shows its own sign-in screen in the secretary's tab; the user signs in there."""
-    fake = FakeClaude(status={"loggedIn": False})
-    report = check(tmp_path, fake)
-    login = next(c for c in report["checks"] if c["id"] == "login")
-    assert report["ok"] and login["level"] == "sign_in" and "终端里按提示登录" in login["detail"]
-    assert not any(argv[1:2] == ["-p"] for argv, _ in fake.seen)        # no model call that can only fail
-
-
-def test_a_model_call_refused_for_login_is_signing_in_later(tmp_path):
-    text = "API Error: 401 Invalid API key · Please run /login"
-    report = check(tmp_path, FakeClaude(call={"returncode": 1, "stdout": json.dumps({"is_error": True, "result": text}), "stderr": ""}))
-    assert report["ok"] and report["checks"][-1]["level"] == "sign_in"
-
-
-def test_sign_in_about_to_expire_is_a_warning(tmp_path):
-    soon = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
-    report = check(tmp_path, FakeClaude(status={"loggedIn": True, "loginExpiresAt": soon}), call_model=False)
-    expiry = next(item for item in report["checks"] if item["id"] == "expiry")
-    assert report["ok"] and expiry["level"] == "warning" and "天后过期" in expiry["detail"]
-
-
-@pytest.mark.parametrize("text,reason", [
-    ("Error: getaddrinfo ENOTFOUND api.anthropic.com", "网络"),
-    ("Claude AI usage limit reached", "额度"),
-    ("Your organization policy does not allow this provider", "策略"),
-])
-def test_failed_model_call_is_explained(tmp_path, text, reason):
-    fake = FakeClaude(call={"returncode": 1, "stdout": json.dumps({"is_error": True, "result": text}), "stderr": ""})
-    report = check(tmp_path, fake)
-    assert failed(report)["id"] == "model" and reason in failed(report)["detail"] and text[:20] in failed(report)["detail"]
-
-
-def test_classify_falls_back_to_trying_in_the_terminal():
-    assert "终端" in classify("something unexpected")[1]
 
 
 def test_terminal_environment_and_claude_are_read_from_a_login_shell(tmp_path):
@@ -195,15 +121,21 @@ def test_secretary_waits_for_a_passing_check_and_starts_after_recheck(case):
     from attention.daemon import build_host
     from attention.agents.terminals import SECRETARY
     host = build_host(case.paths, RuntimeSettings(), ConnectionProfile(profile_id="p", cli_path=Path("/usr/bin/true")))
-    results = [{"ok": False, "checks": [], "summary": "已登录：Claude Code 还没登录。", "fix": "在终端运行 `claude`"},
-               {"ok": True, "checks": []}]
-    host.preflight = SimpleNamespace(check=lambda call_model: results[0] if not call_model else results[1])
+    results = [{"ok": False, "checks": [], "summary": "未找到可调用的 Claude Code 命令", "fix": "安装"}, {"ok": True, "checks": []}]
+    host.preflight = SimpleNamespace(check=lambda: results.pop(0))
     opened = []
     host.terminals.open = lambda key, title, request, *a, **k: opened.append(key)
     asyncio.run(host._setup_ready()) or host._ensure_secretary_terminal()
     assert host.setup["ok"] is False and opened == []          # not started; the user sees why
-    assert asyncio.run(host.recheck_setup())["ok"] is True       # the user clicked "重新检查"
+    assert asyncio.run(host.recheck_setup())["ok"] is True       # the user installed it and clicked "重新检查"
     assert asyncio.run(host._setup_ready())
     host._ensure_secretary_terminal()
     assert opened == [SECRETARY]
     host.store.close()
+
+
+def test_detected_desktop_does_not_claim_cli_support(tmp_path):
+    user=StaticUser(cli=None)
+    user.discovery=lambda:{"desktop_present":True}
+    report=check(tmp_path,FakeClaude(),user)
+    assert "桌面 App" in report["summary"] and "未找到" in report["summary"]

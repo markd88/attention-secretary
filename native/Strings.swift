@@ -65,6 +65,7 @@ let englishStrings: [String: String] = [
     "后台已停止": "Background service stopped",
     "连接中断": "Connection lost",
     "秘书没能启动，打开工作窗口看原因": "The secretary couldn't start; open the work window to see why",
+    "秘书遇到问题，打开工作窗口看看": "The secretary ran into a problem — open the work window",
     "需要你确认一次：到「秘书」页面信任文件夹": "One confirmation needed: trust the folder on the Secretary page",
     "秘书离线": "Secretary offline",
     "有 {n} 份成果待查看": "{n} results are ready to review",

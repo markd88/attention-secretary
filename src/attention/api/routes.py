@@ -128,13 +128,9 @@ def create_app(host, paths, settings) -> FastAPI:
 
     @app.post("/v1/setup/check")
     async def setup_check(request: Request):
-        """The welcome screen or "重新检查": run the checks again; {"model": false} runs only the free ones."""
+        """The welcome screen or "重新检查": can the tool be started (command there, recent enough)."""
         auth.require_user(request, write=True)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        return await host.recheck_setup(call_model=not (isinstance(body, dict) and body.get("model") is False))
+        return await host.recheck_setup()
 
     @app.post("/v1/onboarding/done")
     async def onboarding_done(request: Request):
@@ -169,6 +165,7 @@ def create_app(host, paths, settings) -> FastAPI:
             # items the user has accepted so far (it celebrates when this grows).
             # Whether the user's Claude can run the secretary; when not, the reason and the fix (shown in the window).
             result["service"]["setup"] = getattr(host, "setup", None)
+            result["service"]["trouble"] = getattr(host, "trouble", None)
             from attention import __version__
             result["service"]["version"] = __version__
             from attention import i18n

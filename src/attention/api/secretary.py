@@ -277,7 +277,7 @@ def mount_secretary_api(app, host, auth):
         except (ValueError, PermissionError) as error:
             raise HTTPException(409, str(error)) from error
         if hasattr(host, "recheck_setup"):
-            await host.recheck_setup(call_model=False)   # the secretary's startup checks follow its tool
+            await host.recheck_setup()   # the secretary's startup checks follow its tool
         return {"task_tool": chosen, "setup": host.setup}
 
     @app.post("/v1/tools/move-stranded")

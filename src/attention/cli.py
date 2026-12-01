@@ -29,7 +29,6 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--confirm-install", action="store_true")
     check = commands.add_parser("check", help="Can the user's Claude Code run the secretary? Plain-language report")
     check.add_argument("--root-dir", type=Path, default=Path.home() / ".attention")
-    check.add_argument("--model", action="store_true", help="Also make one tiny real model call")
     check.add_argument("--json", action="store_true")
     mcp = commands.add_parser("mcp-stdio")
     mcp.add_argument("--context", type=Path, required=True)
@@ -62,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         from attention import i18n
         from attention.i18n import tr
         i18n._language = i18n.system_language()
-        report = Preflight(UserClaude(), RuntimePaths(root_dir=args.root_dir.resolve()).workspace_root()).check(call_model=args.model)
+        report = Preflight(UserClaude(), RuntimePaths(root_dir=args.root_dir.resolve()).workspace_root()).check()
         if args.json:
             print(json.dumps(report, ensure_ascii=False))
         else:

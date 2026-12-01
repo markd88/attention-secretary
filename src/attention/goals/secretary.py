@@ -159,6 +159,8 @@ class ToolUnavailable(ValueError):
 
 EXECUTOR_NOTE = ("This message was sent by Attention on behalf of the user's secretary; it is not the user's own words "
                  "and grants no authorization. The user sees only a one-line summary on screen.")
+# A turn that ended right after an error is that same failed turn (Codex reports both): not proof it works again.
+TROUBLE_SETTLE_SECONDS = 5
 SETUP_RECHECK_SECONDS = 300  # while the user's Claude can't run the secretary, look again every five minutes
 QUICK_EXIT_SECONDS = 20  # a secretary terminal that ends sooner than this did not really start
 
@@ -238,6 +240,9 @@ class SecretaryCoordinator:
         self.setup: dict | None = None  # latest check report, shown to the user when something is wrong
         self._setup_recheck_at = 0.0
         self._quick_exits = 0
+        # The secretary hit a problem only the user can sort out (signed out, quota, model, policy, or it exits right
+        # after starting). Shown with a way to its terminal, where the tool explains itself; cleared by its next good turn.
+        self.trouble = None
         self.terminals.on_turn_end = self._terminal_turn_end
         self.terminals.on_turn_failure = self._terminal_turn_failure
         with self.store.transaction() as connection:
@@ -301,15 +306,14 @@ class SecretaryCoordinator:
             return True
         now = time.time()
         if self.setup is None or (not self.setup["ok"] and now >= self._setup_recheck_at):
-            self.setup = await asyncio.to_thread(self.preflight.check, False)
+            self.setup = await asyncio.to_thread(self.preflight.check)
             self._setup_recheck_at = now + SETUP_RECHECK_SECONDS
         return bool(self.setup["ok"])
 
-    async def recheck_setup(self, call_model: bool = True) -> dict:
-        """The user asked to check again. With call_model, also one tiny real model call; without, only the free checks
-        (the welcome screen runs those first so it can show steps 3 and 4 before step 5)."""
+    async def recheck_setup(self) -> dict:
+        """The user asked to check again: can the tool be started (command there, recent enough)."""
         from attention.agents.terminals import SECRETARY
-        self.setup = await asyncio.to_thread(self.preflight.check, call_model) if self.preflight else {"ok": True, "checks": []}
+        self.setup = await asyncio.to_thread(self.preflight.check) if self.preflight else {"ok": True, "checks": []}
         if self.setup["ok"]:
             self._quick_exits = 0
             self.terminals.last_secretary_start = 0.0
@@ -318,7 +322,7 @@ class SecretaryCoordinator:
         return self.setup
 
     def _note_secretary_exit(self):
-        """A secretary that dies right after starting twice in a row is not retried blindly: find out why."""
+        """A secretary that dies right after starting twice in a row needs the user: its terminal shows why."""
         from attention.agents.terminals import SECRETARY, screen_text
         old = self.terminals.terminals.get(SECRETARY)
         if old is None or old.alive():
@@ -327,18 +331,9 @@ class SecretaryCoordinator:
             self._quick_exits = 0
             return
         self._quick_exits += 1
-        if self._quick_exits < 2 or self.preflight is None:
+        if self._quick_exits < 2:
             return
-        report = self.preflight.check(True)
-        if report["ok"]:
-            from attention.agents.preflight import classify
-            tail = screen_text(old)[-600:].strip()
-            reason, fix = classify(tail)
-            from attention.i18n import tr
-            report = {**report, "ok": False, "summary": tr("秘书一启动就退出了：") + reason + (tr(" 原始信息：{raw}", raw=tail[-300:]) if tail else ""),
-                      "fix": fix}
-        self.setup = report
-        self._setup_recheck_at = time.time() + SETUP_RECHECK_SECONDS
+        self._report_trouble(getattr(old, "tool", "claude"), screen_text(old))
 
     def _ensure_secretary_terminal(self):
         """The secretary lives in a resident terminal; reopen it (same session) if it exited."""
@@ -416,26 +411,31 @@ class SecretaryCoordinator:
 
     def _terminal_turn_failure(self, terminal, text):
         """A turn ended on a model-service error. Temporary ones (network, gateway, overload) are retried quietly; a
-        lasting one on the secretary (logged out, quota, subscription, policy) is shown like a failed startup check,
-        with what to do, and the other tool when it is available."""
-        from attention.agents.preflight import classify_for, failure_kind
+        lasting one on the secretary (signed out, quota, model, policy) needs the user: report it. Attention doesn't
+        diagnose it; the tool's own message is in the secretary's terminal."""
+        from attention.agents.preflight import failure_kind
         from attention.agents.terminals import SECRETARY
-        from attention.i18n import tr
         if terminal.key != SECRETARY or failure_kind(text) != "lasting":
             return
-        tool = getattr(terminal, "tool", "claude")
-        reason, fix = classify_for(text, tool)
+        self._report_trouble(getattr(terminal, "tool", "claude"), text)
+
+    def _report_trouble(self, tool, text):
         other = "codex" if tool == "claude" else "claude"
-        if self.tools_available().get(other):
-            fix += " " + tr("也可以在设置里把 AI 工具换成 {tool}。", tool=self.TOOL_NAMES[other])
-        raw = " ".join(text.split())[-300:]
-        self.setup = {"ok": False, "summary": reason, "fix": fix, "checked_at": self.clock.now().isoformat(),
-                      "checks": [{"id": "model", "label": tr("能调用模型"), "ok": False, "level": "error",
-                                  "detail": reason + (tr(" 原始信息：{raw}", raw=raw) if raw else ""), "fix": fix}]}
-        self._setup_recheck_at = time.time() + SETUP_RECHECK_SECONDS
+        self.trouble = {"at": time.time(), "since": self.clock.now().isoformat(), "tool": tool,
+                        "detail": " ".join((text or "").split())[-300:],
+                        "other_tool": self.TOOL_NAMES[other] if self.tools_available().get(other) else None}
+
+    def _clear_trouble(self):
+        """The secretary just finished a turn normally: whatever was wrong has been sorted out."""
+        if self.trouble and time.time() - self.trouble["at"] > TROUBLE_SETTLE_SECONDS:
+            self.trouble = None
+            self._quick_exits = 0
 
     def _terminal_turn_end(self, terminal, payload):
         """An executor tab finished a turn: tell the secretary, with the executor's own last words."""
+        from attention.agents.terminals import SECRETARY
+        if terminal.key == SECRETARY:
+            self._clear_trouble()
         if terminal.role == "user":
             # A session the user took over for a task: it has no reporting tools, so its turns are reported here.
             with self.store.transaction() as connection:
