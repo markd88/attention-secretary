@@ -558,8 +558,10 @@ function moveToBackup(app) {
   if(!run("/bin/mv", [app, path.join(BACKUPS, name)],{timeout:30000}).ok)throw Error("Backup move failed; not continuing");
   return name;
 }
-function doctor(app, model, label) {
-  const args = ["check"]; if (model) args.push("--model");
+// Can Attention start the user's Claude Code (command there, recent enough)? Sign-in and model are Claude's own:
+// it shows them in the secretary's terminal.
+function doctor(app, label) {
+  const args = ["check"];
   if (label) spin(label);
   const result = spawnSync(backend(app), args, { encoding: "utf8", stdio: ["inherit", "pipe", "pipe"] });
   stopSpin();
@@ -581,18 +583,32 @@ function ensureTransactionSettled(file=path.join(DATA,"installer-transaction.jso
   const issue=transactionIssue(file);
   if(issue)throw Error(issue);
 }
+// The window app of an installed copy, if it's running. Matched by its exact executable path.
+function windowProcesses(app, runner=run) {
+  const executable=path.join(app,"Contents","MacOS","Attention");
+  const found=runner("/usr/bin/pgrep",["-f","^"+executable.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"( |$)"],{timeout:5000});
+  return found.ok ? found.out.split("\n").map(Number).filter(pid=>Number.isInteger(pid) && pid>0 && pid!==process.pid) : [];
+}
+// After the app is replaced, a window app still running is the old version: it would stay on screen and never run
+// the new one's start-up (which also resumes the work the update paused). Close it so start() opens the new one.
+// SIGTERM skips its quit dialog and doesn't stop the background service.
+async function closeOldWindow(pids, alive=pid=>{try{process.kill(pid,0);return true;}catch{return false;}}) {
+  for(const pid of pids){try{process.kill(pid,"SIGTERM");}catch{}}
+  for(let waited=0;waited<5000 && pids.some(alive);waited+=200)await new Promise(resolve=>setTimeout(resolve,200));
+}
 function bundleOperations(current) {
+  let oldWindow=[];
   return {
     journal,compatible:schemaCompatible,fingerprint:bundleFingerprint,
     backupReason:"replace",
-    async beforeReplace(){if(current){ownedPlist(current);await waitUntilIdle();await stop(current);}},
+    async beforeReplace(){if(current){ownedPlist(current);await waitUntilIdle();oldWindow=windowProcesses(current);await stop(current);}},
     copy(source,dest){if(!run("/usr/bin/ditto",[source,dest],{timeout:120000}).ok)throw Error("Copy failed");},
     move(source,dest){fs.renameSync(source,dest);},
     verify(app){if(!run("/usr/bin/codesign",["--verify","--deep","--strict",app],{timeout:30000}).ok)throw Error("Staged signature failed");},
     recordBackup(bundle,metadata){writeBackupReceipt(bundle,metadata);},
     forgetBackup(bundle){removeBackupReceipt(bundle);},
-    async startPromoted(app){writeService(app);await start(app);},
-    async startRecovered(app){writeService(app);try{await start(app);}catch(error){throw tagged("restore_service","restore_failed",error);}},
+    async startPromoted(app){writeService(app);await closeOldWindow(oldWindow);await start(app);},
+    async startRecovered(app){writeService(app);await closeOldWindow(oldWindow);try{await start(app);}catch(error){throw tagged("restore_service","restore_failed",error);}},
     stop,
   };
 }
@@ -628,7 +644,7 @@ async function install(version, mustBeNewer,fromApp=false) {
     say(T("\n第一次打开时，在工作窗口里选 Codex，窗口会检查它能不能运行秘书。"));
     return;
   }
-  if (doctor(target, true, T("正在检查你的 Claude Code 能不能运行秘书 …"))) {
+  if (doctor(target, T("正在检查你的 Claude Code 能不能运行秘书 …"))) {
     say(T("\n第一次启动时，在工作窗口的「秘书」页面里会看到 Claude 问是否信任这个文件夹，选 “Yes, I trust this folder” 回车即可。"));
   } else {
     say(T("\n按上面的提示处理好以后，在工作窗口里点「重新检查」，或运行 attention doctor。"));
@@ -703,7 +719,7 @@ async function main() {
     case "recover": return withInstallLock(()=>recover());
     case "rollback": return withInstallLock(()=>rollback());
     case "uninstall": return withInstallLock(()=>uninstall());
-    case "doctor": { const app = installedApp(); if (!app) fail(T("还没有安装 Attention，先运行 attention install。")); process.exit(doctor(app, true, T("正在检查你的 Claude Code 能不能运行秘书 …")) ? 0 : 2); }
+    case "doctor": { const app = installedApp(); if (!app) fail(T("还没有安装 Attention，先运行 attention install。")); process.exit(doctor(app, T("正在检查你的 Claude Code 能不能运行秘书 …")) ? 0 : 2); }
     case "open": { const app = installedApp(); if (!app) fail(T("还没有安装 Attention。")); run("/usr/bin/open", [app]); return; }
     case "--version": case "-v": say(pkg.version); return;
     default:
@@ -719,4 +735,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(error => {process.stderr.write("✗ "+error.message+"\n");process.exitCode=1;});
-else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint };
+else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint, windowProcesses, closeOldWindow };

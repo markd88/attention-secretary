@@ -142,3 +142,8 @@ def test_a_second_copy_of_the_app_sends_the_user_to_the_one_in_use():
 def test_installer_mentions_a_newer_attention_command():
     result = subprocess.run(["node",str(ROOT/"tests/js/installer_cli_hint.js")],capture_output=True,text=True,timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_installer_restarts_the_old_window_app_after_an_update():
+    result = subprocess.run(["node",str(ROOT/"tests/js/installer_window.js")],capture_output=True,text=True,timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
