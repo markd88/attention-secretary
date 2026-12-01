@@ -60,6 +60,8 @@ npm 安装本身不运行任何脚本，只有你敲下面这些命令时才会�
 
 有新版本时关于页会提示。点「更新 Attention」或运行 `attention update`，会等秘书忙完手头这一轮再更新。没装 Node.js 的话，下载新版 DMG 覆盖即可。
 
+`attention` 命令本身通过 npm 更新：`npm install -g attention-secretary@latest`。有新版本时 `attention update` 会提醒你。
+
 </details>
 
 <details>

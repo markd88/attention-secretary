@@ -84,3 +84,15 @@ def test_stop_intent_survives_rebuild_and_is_not_backed_up(case):
     again=build_host(case.paths,RuntimeSettings())
     try:assert stopped(again) and asyncio.run(again.tick())['waiting']=='user_stopped'
     finally:again.store.close()
+
+
+def test_a_host_that_already_exited_counts_as_stopped(case):
+    """The updater stops the old Host before replacing the app. If that Host already exited and left its endpoint
+    behind, there is nothing to stop: confirm it instead of failing the update."""
+    from attention import daemon
+    runtime = case.paths.root_dir.resolve() / "runtime"
+    runtime.mkdir(parents=True, mode=0o700)
+    daemon._atomic_json(runtime / "endpoint.json", {"origin": "http://127.0.0.1:9", "boot_id": "gone",
+                                                    "ui_capability": "x" * 40, "pid": 999999,
+                                                    "process_identity": "darwin:0:0:0"})
+    assert daemon.stop_confirmed(case.paths)["confirmed"] is True

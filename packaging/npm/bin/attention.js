@@ -45,6 +45,7 @@ const EN = {
   "下载 {name} …": "Downloading {name} …",
   "下载的文件和发布时的校验值对不上，可能被篡改或下载不完整，不安装。": "The download doesn't match the release's checksum; it may be tampered with or incomplete. Not installing.",
   "校验通过。": "Checksum OK.",
+  "\n提示：attention 命令有新版本 {latest}（现在是 {current}），运行 npm install -g attention-secretary@latest 更新。": "\nTip: a newer attention command is available ({latest}, you have {current}). Update it with npm install -g attention-secretary@latest.",
   "正在解压并检查安装包 …": "Unpacking and checking the package …",
   "正在安装到 {path} …": "Installing to {path} …",
   "正在启动 Attention …": "Starting Attention …",
@@ -302,12 +303,15 @@ async function stop(app) {
   const file=path.join(DATA,"runtime","endpoint.json");
   if(fs.existsSync(file)){
     readEndpoint(file);
-    const stopped=run(backend(app),["stop","--root-dir",DATA],{timeout:30000});
-    if(!stopped.ok)throw Error("Owned service could not be stopped; not replacing app");
+    // --wait: stop and confirm it, and treat an endpoint left behind by a Host that already exited as stopped.
+    const stopped=run(backend(app),["stop","--wait","--root-dir",DATA],{timeout:60000});
+    if(!stopped.ok)throw Error(`Owned service could not be stopped (${stopped.err.split("\n").pop() || "no detail"}); not replacing app`);
   }
   if(descriptor){
     const result=run("/bin/launchctl",["bootout",`gui/${UID}/${LABEL}`],{timeout:10000});
     if(!result.ok && run("/bin/launchctl",["print",`gui/${UID}/${LABEL}`],{timeout:5000}).ok)throw Error("Service unload not confirmed");
+    for(let waited=0;waited<15000 && run("/bin/launchctl",["print",`gui/${UID}/${LABEL}`],{timeout:5000}).ok;waited+=500)
+      await new Promise(resolve=>setTimeout(resolve,500));   // bootout returns before the job is fully gone
   }
   // Never pkill by a broad command-line substring; unrelated UI/processes remain untouched.
 }
@@ -346,13 +350,20 @@ function writeService(app) {
 }
 async function start(app, prior, overrides={}) {
   const ops={run,endpoint:readEndpoint,identity:e=>localGet(e,"/v1/identity"),now:Date.now,
-    delay:ms=>new Promise(resolve=>setTimeout(resolve,ms)),timeout:30000,...overrides};
+    delay:ms=>new Promise(resolve=>setTimeout(resolve,ms)),timeout:90000,...overrides};
   if(prior===undefined) {
     prior=null;
     if(fs.existsSync(path.join(DATA,"runtime","endpoint.json")))prior=ops.endpoint();
   }
-  const boot=ops.run("/bin/launchctl",["bootstrap",`gui/${UID}`,PLIST],{timeout:10000});
-  if(!boot.ok)throw Error("Background service registration failed; startup not confirmed");
+  // Right after a bootout launchd can still be tearing the old job down and refuses the new one (5: Input/output
+  // error) for a few seconds: try again before giving up.
+  let boot;
+  for(let attempt=0;attempt<6;attempt++) {
+    boot=ops.run("/bin/launchctl",["bootstrap",`gui/${UID}`,PLIST],{timeout:10000});
+    if(boot.ok)break;
+    await ops.delay(2000);
+  }
+  if(!boot.ok)throw Error(`Background service registration failed (${boot.err || "launchctl bootstrap"}); startup not confirmed`);
   const deadline=ops.now()+ops.timeout;
   while(ops.now()<deadline) {
     try {
@@ -537,7 +548,7 @@ async function replaceBundle(fresh,target,backup,ops) {
       if(moved) {if(ops.compatible)ops.compatible(backup);ops.move(backup,target);if(ops.forgetBackup)ops.forgetBackup(backup);await startRecovered(target);}
       else if(oldStopped && fs.existsSync(target)) {await startRecovered(target);}
       persist("recovered");
-    } catch(recovery) {persist("recovery_failed");throw Error(`Update failed; recovery needs review: ${recovery.message}`);}
+    } catch(recovery) {persist("recovery_failed");throw Error(`Update failed (${error.message}); recovery needs review: ${recovery.message}`);}
     throw error;
   }
 }
@@ -668,15 +679,26 @@ async function uninstall() {
   say(T("你的数据还在 {path}，如果确定不要了，可以自己把这个文件夹移到废纸篓。", { path: DATA }));
 }
 
+// The `attention` command itself is the npm package and doesn't update with the app. Say so when npm has a newer one.
+// Quiet on any failure: this never gets in the way of an install.
+async function cliUpdateHint(fetch=get) {
+  try {
+    const latest=(await fetch("https://registry.npmjs.org/attention-secretary/latest",true,0,262144,Date.now()+5000)).version;
+    if(typeof latest==="string" && newer(latest,pkg.version))
+      say(T("\n提示：attention 命令有新版本 {latest}（现在是 {current}），运行 npm install -g attention-secretary@latest 更新。",{latest,current:pkg.version}));
+  } catch {}
+}
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const flag = name => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : undefined; };
   switch (command) {
-    case "install": return withInstallLock(()=>install(flag("--version"), false));
+    case "install": await withInstallLock(()=>install(flag("--version"), false)); return cliUpdateHint();
     case "update": {
       const selected=flag("--from-app");
       if(selected && selected!==installedApp())throw Error("Update target is not this installed app");
-      return withInstallLock(()=>install(flag("--version"), true,!!selected));
+      await withInstallLock(()=>install(flag("--version"), true,!!selected));
+      if(!selected) await cliUpdateHint();   // the app's own update button runs the copy inside the app
+      return;
     }
     case "recover": return withInstallLock(()=>recover());
     case "rollback": return withInstallLock(()=>rollback());
@@ -697,4 +719,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(error => {process.stderr.write("✗ "+error.message+"\n");process.exitCode=1;});
-else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say };
+else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint };

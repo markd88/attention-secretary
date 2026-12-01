@@ -60,6 +60,8 @@ Installing the npm package runs no scripts; nothing happens until you type one o
 
 When a new version is out, the About page says so. "Update Attention" there, or `attention update`, waits until the secretary finishes its current round. Without Node.js, download the new DMG and replace the app.
 
+The `attention` command itself updates through npm: `npm install -g attention-secretary@latest`. `attention update` tells you when there is a newer one.
+
 </details>
 
 <details>

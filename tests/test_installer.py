@@ -137,3 +137,8 @@ def test_a_second_copy_of_the_app_sends_the_user_to_the_one_in_use():
     launch = main.split("func applicationDidFinishLaunching", 1)[1]
     assert launch.index("serviceOwnerBundle(") < launch.index("AppSettings()")   # before anything starts
     assert "exit(0)" in launch.split("AppSettings()", 1)[0]                     # no quit prompt, no service stop
+
+
+def test_installer_mentions_a_newer_attention_command():
+    result = subprocess.run(["node",str(ROOT/"tests/js/installer_cli_hint.js")],capture_output=True,text=True,timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
