@@ -105,7 +105,7 @@
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
     const shown = (office.home.today || []).map(entry => known.find(item => item.id === entry.item_id)).filter(Boolean).map(item => [item.id,item.title,item.next_action,item.stage]);
     renderOnce("today-items",{today:office.home.today,marks:office.today_marks || {},undo:todayUndo.item,lang,shown},
-      (root,value) => summaryEntries(root,value,t("今天的安排还没有形成。比如：把我今天要做的整理一下，按优先级排出来。")));
+      (root,value) => summaryEntries(root,value,t("今天的安排还没有形成。")));
   }
   function summaryEntries(root, value, fallback) {
     const marks = value.marks || {};
@@ -412,7 +412,7 @@
   }
   function renderItems(root, values) {
     const visible = values;  // every item; finished and cancelled ones sort to the end of their group
-    if(!visible.length) { empty(root,t("还没有匹配的事项。比如：帮我记一件事：周五前给王琳回邮件。")); return; }
+    if(!visible.length) { empty(root,t("还没有匹配的事项。")); return; }
     const streams = new Map((office.workstreams || []).map(value => [value.id,value]));
     const groups = new Map();
     visible.forEach(item => {
@@ -436,7 +436,7 @@
   let updateNote = "";  // the result of the last t("检查更新") click
   function renderVersion(service) {
     $("app-version").textContent = t("版本 {v}",{v: service.version || "—"});
-    const update = service.update || {}, line = $("update-line"), key = JSON.stringify([lang, update.latest, update.enabled, update.published, updateNote]);
+    const update = service.update || {}, line = $("update-line"), key = JSON.stringify([lang, update.latest, update.published, updateNote]);
     if(line.dataset.key !== key) {
       line.dataset.key = key; line.replaceChildren();
       if(update.latest) {
@@ -447,9 +447,13 @@
         if(window.webkit?.messageHandlers?.updateApp)line.append(button(t("更新 Attention"),()=>window.webkit.messageHandlers.updateApp.postMessage(update.latest),true));
       } else if(updateNote) line.append(node("p",t(updateNote,{v: update.current}),"subtle"));
     }
-    const box = $("update-check");
-    box.checked = update.enabled !== false; box.closest("label").hidden = !update.published;
   }
+  // The desktop pet lives in the Mac app, so this switch only shows inside it; the menu bar's toggle stays in sync.
+  if(window.webkit?.messageHandlers?.setPetVisible) {
+    $("pet-settings").hidden = false;
+    $("pet-visible").addEventListener("change", () => window.webkit.messageHandlers.setPetVisible.postMessage($("pet-visible").checked));
+  }
+  window.ddSetPetVisible = visible => { $("pet-visible").checked = !!visible; };
   $("check-update").addEventListener("click",async () => {
     const button = $("check-update"); button.disabled = true; button.textContent = t("正在检查…");
     try {
@@ -464,10 +468,10 @@
   // When the user's Claude can't run the secretary: what is wrong, how to fix it, and a way to check again.
   // Welcome screen. Steps 1-2 (working folder, background service) run in the Mac app before this page exists;
   // this page continues at step 3. It also shows up later whenever the user's Claude can't run the secretary.
-  const WELCOME_STEPS = localized(["准备工作目录…","正在启动本地后台…","正在找你的 Claude Code…","正在检查版本和登录…","正在试着调用一次模型…","正在叫醒秘书…"]);
-  const STEP_OF_CHECK = {installed: 3, version: 4, login: 4, expiry: 4, model: 5};
+  // Shown as a checklist: done steps get a tick, the current one spins, a failed one gets a cross with the fix under it.
+  const WELCOME_STEPS = localized(["准备工作目录","启动本地后台","选择 AI 工具","检查版本和登录","试着调用一次模型","叫醒秘书"]);
+  const STEP_OF_CHECK = {installed: 4, version: 4, login: 4, expiry: 4, model: 5};
   const FAIL_TITLE = localized({installed: "没找到 Claude Code", version: "Claude Code 版本太旧", login: "Claude Code 还没登录", expiry: "登录已经过期", model: "没能调用模型"});
-  const EXAMPLES = localized(["帮我记一件事：周五前给王琳回邮件", "把我今天要做的整理一下，按优先级排出来", "这个任务在 ~/code/shop-app 里做"]);
   const welcome = {mode: null, dismissed: null};   // mode: running | failed | trust | login | ready
   let toolChecking = false;   // Settings › AI 工具: a switch is being checked
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -476,13 +480,25 @@
     const root = $("welcome"); if(root.hidden) return;
     root.classList.add("leaving"); setTimeout(() => { root.hidden = true; root.classList.remove("leaving"); }, 350);
   }
-  function welcomeStep(n, text, failed=false) {
-    $("welcome").classList.toggle("failed", failed);
-    $("welcome-fill").style.width = `${Math.round(n / 6 * 100)}%`;
-    const step = $("welcome-step"); step.replaceChildren();
-    if(n) step.append(node("span", `${n}/6`, "welcome-count"));
-    step.append(document.createTextNode(text));
-    $("welcome-detail").replaceChildren(); $("welcome-actions").replaceChildren();
+  // state: active (spinner) | failed (cross) | waiting (needs the user) | done (every step ticked).
+  // The current step's detail and buttons open right under its row; once all are done they sit under the list.
+  function welcomeStep(n, text, state="active") {
+    $("welcome").classList.toggle("failed", state === "failed");
+    const list = $("welcome-steps"), detail = $("welcome-detail"), actions = $("welcome-actions");
+    detail.replaceChildren(); actions.replaceChildren();
+    list.replaceChildren();
+    WELCOME_STEPS.forEach((label, index) => {
+      const number = index + 1, current = number === n && state !== "done";
+      const status = state === "done" || number < n ? "done" : current ? state : "pending";
+      const row = node("li", "", `welcome-row ${status}`);
+      row.append(node("span", "", "welcome-mark-icon"), node("span", current && text ? text : t(label), "welcome-label"));
+      if(current) row.setAttribute("aria-current", "step");
+      list.append(row);
+      if(current) row.append(detail, actions);
+    });
+    $("welcome-body").querySelector(".welcome-done")?.remove();
+    if(state === "done") $("welcome-body").append(node("p", text, "welcome-done"), detail, actions);
+    $("welcome-step").textContent = text || t(WELCOME_STEPS[n - 1] || "");
   }
   function welcomeAction(label, action, quiet=false) {
     const el = node("button", label, quiet ? "link-button" : "primary-dark"); el.type = "button";
@@ -492,7 +508,7 @@
   function welcomeFail(report) {
     const check = failedCheck(report), n = check ? (STEP_OF_CHECK[check.id] || 6) : 6;
     welcome.mode = "failed"; welcomeShow();
-    welcomeStep(n, check ? t(FAIL_TITLE[check.id] || "检查没有通过。") : t("{name}没能启动",{name: office?.secretary_name || t("秘书")}), true);
+    welcomeStep(n, check ? t(FAIL_TITLE[check.id] || "检查没有通过。") : t("{name}没能启动",{name: office?.secretary_name || t("秘书")}), "failed");
     const detail = $("welcome-detail");
     const why = node("p"); why.append(inlineMarkdown(report?.summary || t("检查没有通过。"))); detail.append(why);
     if(report?.fix) { const fix = node("p"); fix.append(node("strong", t("怎么解决：")), inlineMarkdown(report.fix)); detail.append(fix); }
@@ -502,26 +518,20 @@
   }
   function welcomeTrust() {
     welcome.mode = "trust"; welcomeShow();
-    welcomeStep(6, t("需要你确认一次"));
+    welcomeStep(6, t("需要你确认一次"), "waiting");
     $("welcome-detail").append(node("p", t("到「{name}」页面，在终端里选 “Yes, I trust this folder”，按回车。之后不用再确认。",{name: office?.secretary_name || t("秘书")})));
     welcomeAction(t("去确认"), () => { welcome.mode = "confirming"; welcomeHide(); openTerminal("secretary"); });
   }
   function welcomeLogin(tool) {
     const name = tool === "codex" ? "Codex" : "Claude Code";
     welcome.mode = "login"; welcomeShow();
-    welcomeStep(6, t("需要先登录 {tool}",{tool: name}));
+    welcomeStep(6, t("需要先登录 {tool}",{tool: name}), "waiting");
     $("welcome-detail").append(node("p", t("到「{name}」页面，在终端里按提示登录 {tool}。登录好之后秘书会自己接着干活。",{name: office?.secretary_name || t("秘书"), tool: name})));
     welcomeAction(t("去登录"), () => { welcome.mode = "confirming"; welcomeHide(); openTerminal("secretary"); });
   }
   function welcomeReady() {
     welcome.mode = "ready"; welcomeShow();
-    welcomeStep(6, t("准备好了"));
-    $("welcome-fill").style.width = "100%";
-    const detail = $("welcome-detail");
-    detail.append(node("p", t("现在可以直接跟秘书说，比如：")));
-    const list = document.createElement("ul");
-    for(let i = 0; i < 3; i++) list.append(node("li", EXAMPLES[i]));
-    detail.append(list);
+    welcomeStep(6, t("准备好了"), "done");
     welcomeAction(t("进入"), async () => {
       try { await json("/v1/onboarding/done",{}); status.service.onboarded = true; } catch(error) { announce(error.message); }
       welcome.mode = null; welcomeHide(); showPage("terminal");
@@ -534,8 +544,8 @@
     if(info.chosen) return;
     const NAMES = {claude:"Claude Code", codex:"Codex"};
     let picked = info.available[info.recent] ? info.recent : ["claude","codex"].find(tool => info.available[tool]) || null;
-    await new Promise(resolve => {
-      welcomeStep(3, t("你的秘书用哪个？"));
+    await new Promise((resolve, reject) => {
+      welcomeStep(3, t("你的秘书用哪个？"), "waiting");
       const detail = $("welcome-detail"), choices = node("div","","tool-choices");
       ["claude","codex"].forEach(tool => {
         const card = node("button","","tool-choice"); card.type = "button";
@@ -553,27 +563,31 @@
         return;
       }
       detail.append(node("p",t("之后可以在设置里改"),"subtle"));
-      welcomeAction(t("继续"), async () => { await json("/v1/settings/task-tool",{tool: picked}); resolve(); });
+      welcomeAction(t("继续"), async () => {
+        welcomeStep(3);   // saving the choice re-runs the free checks: show it working, not a frozen button
+        try { await json("/v1/settings/task-tool",{tool: picked}); resolve(); } catch(error) { reject(error); }
+      });
     });
   }
   async function runWelcome() {
     if(welcome.mode === "running") return;
     welcome.mode = "running"; welcome.dismissed = null; welcomeShow();
     try {
-      welcomeStep(2, t(WELCOME_STEPS[1])); await pause(300);
+      // Steps 1-2 already ran in the Mac app before this page existed: tick them off so the user sees they happened.
+      welcomeStep(1); await pause(300);
+      welcomeStep(2); await pause(300);
+      welcomeStep(3);
       if(!status?.service?.onboarded) await welcomeChooseTool();   // first run only; later it's in Settings
-      welcomeStep(3, t(WELCOME_STEPS[2]));
+      welcomeStep(4);
       const quick = await json("/v1/setup/check",{model: false});
-      await pause(400);
-      const early = failedCheck(quick);
-      if(early && STEP_OF_CHECK[early.id] === 3) return welcomeFail(quick);
-      welcomeStep(4, t(WELCOME_STEPS[3])); await pause(400);
-      if(early) return welcomeFail(quick);
-      welcomeStep(5, t(WELCOME_STEPS[4]));
+      await pause(300);
+      if(failedCheck(quick)) return welcomeFail(quick);
+      welcomeStep(5);
       const full = await json("/v1/setup/check",{});
       if(!full.ok) return welcomeFail(full);
-      welcomeStep(6, t(WELCOME_STEPS[5]));
+      welcomeStep(6);
       for(let waited = 0; waited < 90000; waited += 1500) {   // the secretary starts within a few seconds
+        if(waited === 6000) $("welcome-detail").append(node("p", t("秘书第一次启动要多等一会儿"), "subtle"));
         const data = await json("/v1/terminals");
         const secretary = (data.terminals || []).find(tab => tab.key === "secretary");
         if(secretary?.awaiting_trust) return welcomeTrust();
@@ -1045,9 +1059,6 @@
   $("export-readable").addEventListener("click",()=>{
     if(window.webkit?.messageHandlers?.exportLedger)window.webkit.messageHandlers.exportLedger.postMessage({});
     else saveDownload("/v1/ledger/export","secretary-ledger.md").catch(error=>announce(error.message));
-  });
-  $("update-check").addEventListener("change",async () => {
-    try { await json("/v1/updates",{enabled:$("update-check").checked}); } catch(error) { announce(error.message); }
   });
   // Settings save themselves: shortly after you stop typing, and when you leave the field.
   function autosave(field, statusId, delay, save) {

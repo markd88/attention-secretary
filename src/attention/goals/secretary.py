@@ -29,7 +29,7 @@ from attention.runtime.timers import TimerService
 
 SECRETARY_ACTIONS = {
     "get_overview", "get_goal", "save_checkpoint", "request_decision", "save_artifact",
-    "list_items", "get_item", "create_item", "update_item", "search_knowledge", "save_knowledge",
+    "list_items", "get_item", "create_item", "update_item", "create_line", "search_knowledge", "save_knowledge",
     "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
     "create_execution", "continue_execution", "close_execution", "link_session", "get_execution", "list_executions",
     "move_task_to_tool",
@@ -472,7 +472,7 @@ class SecretaryCoordinator:
             "read_source": self._read_source, "fetch_source": self._fetch_source,
             "read_artifact": self._read_artifact,
             "list_items": self._list_items, "get_item": self._get_item,
-            "create_item": self._create_item, "update_item": self._update_item,
+            "create_item": self._create_item, "update_item": self._update_item, "create_line": self._create_line,
             "search_knowledge": self._search_knowledge, "save_knowledge": self._save_knowledge,
             "search_public": self._search_public, "fetch_public": self._fetch_public,
             "create_execution": self._create_execution, "continue_execution": self._continue_execution,
@@ -698,6 +698,7 @@ class SecretaryCoordinator:
         return {
             "inspection_facts":__import__("attention.inspection",fromlist=["InspectionSnapshot"]).InspectionSnapshot(self).build(),
             "work": self.ledger.list_items(limit=60), "decisions": decisions,
+            "lines": self.ledger.structure()["workstreams"],   # an item's project_id is one of these
             "executions": [{key: value for key, value in execution.items() if key != "handoff"}
                            for execution in self.executions.list(limit=50)],
         }
@@ -729,15 +730,21 @@ class SecretaryCoordinator:
     def _read_input(self, context, event_id: str,
                     offset: Annotated[int, Field(ge=0, strict=True)] = 0,
                     limit: Annotated[int, Field(ge=1, le=8000, strict=True)] = 6000):
-        """Read an original user message by input event ID. Web captures use read_source instead."""
+        """Read an original user message by input event ID — one sent from the app or typed in a terminal. "latest" reads
+        the user's most recent message and returns its ID (use it as confirmed_by right after they approve a draft).
+        Web captures use read_source instead."""
+        user_message = "source='user' AND actor_kind='user' AND kind IN ('user.typed','user.message')"
         with self.store.transaction() as connection:
-            row = connection.execute(
-                "SELECT payload_json FROM inbox_events WHERE event_id=? AND source='user' "
-                "AND actor_kind='user' AND kind='user.message'", (event_id,),
-            ).fetchone()
+            if event_id == "latest":
+                row = connection.execute(f"SELECT event_id,payload_json FROM inbox_events WHERE {user_message} "
+                                         "ORDER BY rowid DESC LIMIT 1").fetchone()
+            else:
+                row = connection.execute(f"SELECT event_id,payload_json FROM inbox_events WHERE event_id=? AND {user_message}",
+                                         (event_id,)).fetchone()
         if not row:
             raise ValueError("This ID is not a stored user input")
-        text = json.loads(row[0])["text"]
+        event_id = row["event_id"]
+        text = json.loads(row["payload_json"])["text"]
         if offset > len(text):
             raise ValueError("Input offset exceeds content")
         end = min(len(text), offset + limit)
@@ -756,6 +763,12 @@ class SecretaryCoordinator:
                                   + str(error).replace("as a source_ref", "as confirmed_by")) from None
         refs = list(dict.fromkeys([*source_refs, confirmed_by]))
         return self.ledger.create_item(fields, self._actor(context), refs, user_approved=True)
+
+    def _create_line(self, context, title: str, confirmed_by: str):
+        """Add a line (an area of work such as 工作, 创业 or NIW) to group items under, after the user agreed to it in
+        an item draft (follow the attention-intake Skill). `confirmed_by` is the ID of that message of theirs. An
+        existing line with the same title is returned instead of a duplicate. Then pass its id as the item's project_id."""
+        return self.ledger.create_line(title, self._actor(context), [confirmed_by])
 
     async def _update_item(self, context, item_id: str, fields: dict, expected_revision: int, source_refs: list[str]):
         """Update high-level understanding and next action with optimistic version checking."""

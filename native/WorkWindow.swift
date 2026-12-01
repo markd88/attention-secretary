@@ -41,6 +41,12 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     private var disconnectedState: DisconnectedState = .firstStart
     /// Called when the user marks an item done in the window.
     var onCompleted: (() -> Void)?
+    /// Settings' "显示桌宠" switch; the app keeps the page in sync when the menu bar or the pet itself changes it.
+    var onPetVisible: ((Bool) -> Void)?
+    var petVisible = true { didSet { pushPetVisible() } }
+    private func pushPetVisible() {
+        web.evaluateJavaScript("window.ddSetPetVisible && window.ddSetPetVisible(\(petVisible));", completionHandler: nil)
+    }
     init(client: ServiceClient, settings: AppSettings) {
         self.client = client; self.settings = settings
         let config = WKWebViewConfiguration()
@@ -63,6 +69,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         config.userContentController.add(self, name: "itemCompleted")
         config.userContentController.add(self, name: "updateApp")
         config.userContentController.add(self, name: "revealWorkspace")
+        config.userContentController.add(self, name: "setPetVisible")
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let endpoint = endpoint, let url = message.frameInfo.request.url,
@@ -112,6 +119,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             return
         }
         if message.name == "itemCompleted" { onCompleted?(); return }
+        if message.name == "setPetVisible" { if let visible = message.body as? Bool { onPetVisible?(visible) }; return }
         if message.name == "revealWorkspace" {
             // Only a task's own folder inside Attention's workspaces; nothing else on disk is opened from the page.
             guard let path = message.body as? String else { return }
@@ -298,6 +306,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         alert.beginSheetModal(for: window) { result in completionHandler(result == .alertFirstButtonReturn) }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pushPetVisible()
         guard let path = settings.snapshotPath, endpoint != nil, !captured else { return }
         // Snapshot only this app's view, never the user's desktop or other windows.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {

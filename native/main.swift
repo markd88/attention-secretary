@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         hide: { [weak self] in self?.statusItem.setPetVisible(false) })
         statusItem.pet = pet
         workWindow.onCompleted = { [weak self] in self?.statusItem.celebrate() }
+        workWindow.onPetVisible = { [weak self] visible in self?.statusItem.setPetVisible(visible) }
         statusItem.onLanguageChange = { [weak self] in
             NSApp.mainMenu = editMenu()
             self?.workWindow.applyLanguage()

@@ -5,9 +5,9 @@ import ipaddress
 import json
 import re
 import socket
-import ssl
 from urllib.parse import urlparse, urljoin, urldefrag
 
+from attention import tls
 from attention.research.sources import public_uri
 
 MAX_BODY = 4 * 1024 * 1024
@@ -28,7 +28,7 @@ def resolve_public(host, port):
 
 class PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host, port, address):
-        super().__init__(host, port, timeout=15, context=ssl.create_default_context())
+        super().__init__(host, port, timeout=15, context=tls.context())
         self.address = address
     def connect(self):
         raw = socket.create_connection((self.address, self.port), timeout=self.timeout)

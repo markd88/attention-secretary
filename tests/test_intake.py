@@ -35,3 +35,42 @@ def test_the_main_rules_point_at_attentions_skills():
     for skill in ("attention-intake", "attention-today", "attention-dispatch", "attention-setup"):
         assert skill in rules
     assert "Do not ask permission for ordinary note-taking" not in rules
+
+
+def test_the_secretary_can_read_the_users_typed_approval_and_find_its_id(office):
+    """The approving "可以" is typed in the secretary's terminal; read_input must find it, and "latest" gives its ID."""
+    host, context = office
+    said(host, "u-1", "帮我记一下：准备 Attention 开源")
+    said(host, "u-2", "可以")
+    assert call(host, context, "read_input", {"event_id": "u-2"})["result"]["text"] == "可以"
+    latest = call(host, context, "read_input", {"event_id": "latest"})["result"]
+    assert latest["event_id"] == "u-2" and latest["text"] == "可以"
+
+
+def test_a_new_line_is_added_on_the_users_yes_and_items_go_under_it(office):
+    host, context = office
+    said(host, "u-1", "帮我记一下：准备 Attention 开源")
+    with pytest.raises(PermissionError):
+        call(host, context, "create_line", {"title": "创业", "confirmed_by": "made-up"})
+    said(host, "u-2", "可以，新建创业这条线")
+    line = call(host, context, "create_line", {"title": "创业", "confirmed_by": "u-2"})["result"]
+    again = call(host, context, "create_line", {"title": " 创业 ", "confirmed_by": "u-2"})["result"]
+    assert again["id"] == line["id"] and again["existing"]           # no duplicate line
+    added = call(host, context, "create_item", {"fields": {"title": "准备 Attention 开源", "project_id": line["id"]},
+                                                "source_refs": ["u-1"], "confirmed_by": "u-2"})
+    assert added["status"] == "ok" and added["result"]["project_id"] == line["id"]
+    overview = call(host, context, "get_overview", {})["result"]
+    assert [entry["title"] for entry in overview["lines"]] == ["创业"]
+
+
+def test_an_item_can_only_belong_to_an_existing_line(office):
+    host, context = office
+    said(host, "u-1", "可以")
+    with pytest.raises(ValueError, match="Unknown line"):
+        call(host, context, "create_item", {"fields": {"title": "交报销", "project_id": "no-such-line"},
+                                            "source_refs": [], "confirmed_by": "u-1"})
+
+
+def test_the_intake_skill_asks_for_the_line_and_the_deadline():
+    skill = (Path(__file__).resolve().parents[1] / "src/attention/resources/plugins/attention/skills/attention-intake/SKILL.md").read_text()
+    assert "the line" in skill and "the deadline" in skill and "create_line" in skill

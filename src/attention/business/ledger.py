@@ -189,6 +189,30 @@ class Ledger:
                                "occurred_on": body.get("occurred_on"), "planned": body.get("planned")})
         return {"workstreams": workstreams, "events": events}
 
+    def require_line(self, ident: str) -> None:
+        """An item's project_id names the line (area of work) it belongs to; it must be an existing line."""
+        with self.store.transaction() as connection:
+            row = connection.execute("SELECT 1 FROM business_records WHERE id=? AND collection='workstreams' AND archived=0",
+                                     (ident,)).fetchone()
+        if row is None:
+            raise ValueError("Unknown line: use an ID from get_overview's lines, or create the line first")
+
+    def create_line(self, title: str, actor: ActorContext, source_refs: list[str]) -> dict:
+        """A line (area of work: 工作, 创业, NIW…) that items are grouped under. Only on the user's word."""
+        title = " ".join((title or "").split())
+        if not title or len(title) > 60:
+            raise ValueError("A line needs a short title (at most 60 characters)")
+        with self.store.transaction() as connection:
+            for row in connection.execute("SELECT id,body_json FROM business_records WHERE collection='workstreams' AND archived=0"):
+                if json.loads(row["body_json"])["title"].casefold() == title.casefold():
+                    return {"id": row["id"], "title": title, "existing": True}
+        self._require_user_word(source_refs, "add a line")
+        ident = "line-" + hashlib.sha256(title.casefold().encode()).hexdigest()[:16]
+        with self.store.transaction() as connection:
+            self._write(connection, ident, "workstreams", {"id": ident, "title": title, "status": "active"}, actor,
+                        source_refs, kind="created")
+        return {"id": ident, "title": title, "existing": False}
+
     def stage_counts(self) -> dict[str, int]:
         """How many open (non-archived) work items sit in each stage; cheap enough for the status poll."""
         counts: dict[str, int] = {}
@@ -246,7 +270,7 @@ class Ledger:
         if body["deadline"] and actor.kind != "user" and body["deadline"]["strength"] != "inferred" and not user_approved:
             raise PermissionError("The secretary may only add inferred deadlines")
         if body["project_id"]:
-            self.record(body["project_id"])
+            self.require_line(body["project_id"])
         identity = {"sources": sorted(set(source_refs)), "title": body["title"].strip().casefold(),
                     "kind": body["kind"], "project_id": body["project_id"]}
         ident = "item-" + hashlib.sha256(encode(identity).encode()).hexdigest()[:32]
@@ -298,9 +322,7 @@ class Ledger:
             if not parsed["title"].strip():
                 raise ValueError("Item title must not be blank")
             if parsed["project_id"]:
-                if parsed["project_id"] == ident:
-                    raise ValueError("An item cannot be its own project")
-                self.record(parsed["project_id"])
+                self.require_line(parsed["project_id"])
             body = self.record(ident)["data"]
             body.update(parsed)
             if "project_dir" in fields:

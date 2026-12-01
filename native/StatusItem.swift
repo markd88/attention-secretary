@@ -156,6 +156,7 @@ final class StatusItem: NSObject {
         UserDefaults.standard.set(!visible, forKey: "petHidden")
         if visible { pet?.start() } else { pet?.stop() }
         petToggle.title = visible ? L("隐藏桌宠") : L("显示桌宠")
+        workWindow.petVisible = visible
     }
     @objc func togglePet() { setPetVisible(!(pet?.isVisible ?? false)) }
     private func setConnected(_ value: Bool) {

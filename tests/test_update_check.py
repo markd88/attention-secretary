@@ -40,14 +40,39 @@ def test_same_or_older_release_is_not_news(store, case, monkeypatch):
     assert check.state()["latest"] is None
 
 
-def test_user_can_turn_it_off_and_offline_is_harmless(store, case, monkeypatch):
+def test_offline_is_harmless(store, case, monkeypatch):
     monkeypatch.setattr(release, "REPOSITORY", "someone/attention")
     check, calls = make(store, case, None)
-    check.set_enabled(False)
-    assert not check.due() and check.state()["enabled"] is False
-    check.set_enabled(True)
 
     def offline():
         raise OSError("no network")
     UpdateCheck(store, case.clock, fetch=offline).run()   # no exception; just tries again tomorrow
     assert check.state()["latest"] is None
+
+
+def test_tls_falls_back_to_the_macos_roots_when_the_bundled_openssl_has_none(tmp_path, monkeypatch):
+    """The packaged backend's OpenSSL points at the build machine's Python, so it would trust nothing on a user's Mac."""
+    import ssl
+    from attention import tls
+    loaded = []
+    class Empty:
+        def cert_store_stats(self): return {"x509_ca": 0}
+        def load_verify_locations(self, cafile): loaded.append(cafile)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: Empty())
+    roots = tmp_path / "cert.pem"; roots.write_text("x")
+    tls.context(roots)
+    assert loaded == [str(roots)]
+
+
+def test_the_update_check_verifies_with_that_context():
+    from attention.release import latest_release
+    import io, json, ssl
+    seen = {}
+    class Response(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *rest): return False
+    def opener(request, timeout, context):
+        seen["context"] = context
+        return Response(json.dumps({"tag_name": "v0.2.0"}).encode())
+    assert latest_release("owner/name", opener=opener)["version"] == "0.2.0"
+    assert isinstance(seen["context"], ssl.SSLContext) and seen["context"].verify_mode == ssl.CERT_REQUIRED

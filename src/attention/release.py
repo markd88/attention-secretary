@@ -2,7 +2,7 @@
 
 The check asks GitHub for the latest release's version number only: no account, no data about the user or their
 work is sent. It never installs anything; the user updates with `attention update` (or the DMG). It is skipped until
-REPOSITORY is filled in, and the user can turn it off.
+REPOSITORY is filled in.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import json
 import re
 import urllib.request
 
-from attention import __version__
+from attention import __version__, tls
 
 # "owner/name" of the public GitHub repository. Empty until the project is published (see RELEASING.md).
 REPOSITORY = ""
@@ -28,7 +28,7 @@ def latest_release(repository: str = REPOSITORY, opener=urllib.request.urlopen) 
         return None
     request = urllib.request.Request(f"https://api.github.com/repos/{repository}/releases/latest",
                                      headers={"Accept": "application/vnd.github+json", "User-Agent": "Attention-update-check"})
-    with opener(request, timeout=8) as response:
+    with opener(request, timeout=8, context=tls.context()) as response:
         body = json.load(response)
     return {"version": str(body.get("tag_name", "")).lstrip("v"), "url": body.get("html_url"),
             "notes": (body.get("body") or "")[:2000]}
@@ -48,15 +48,9 @@ class UpdateCheck:
             connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                                (key, json.dumps(value)))
 
-    def enabled(self) -> bool:
-        return self._setting("update_check_enabled") is not False
-
-    def set_enabled(self, value: bool) -> None:
-        self._save("update_check_enabled", bool(value))
-
     def due(self) -> bool:
         last = self._setting("update_check") or {}
-        if not self.enabled() or not REPOSITORY:
+        if not REPOSITORY:
             return False
         try:
             return self.clock.now() - datetime.fromisoformat(last["checked_at"]) >= CHECK_EVERY
@@ -76,5 +70,5 @@ class UpdateCheck:
         latest = last.get("version")
         newer = bool(latest and parse(latest) and parse(__version__) and parse(latest) > parse(__version__))
         return {"current": __version__, "latest": latest if newer else None, "url": last.get("url") if newer else None,
-                "enabled": self.enabled(), "published": bool(REPOSITORY), "checked_at": last.get("checked_at"),
+                "published": bool(REPOSITORY), "checked_at": last.get("checked_at"),
                 "error": bool(last.get("error"))}

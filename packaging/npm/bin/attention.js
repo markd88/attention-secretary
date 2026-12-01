@@ -14,7 +14,7 @@ const https = require("https");
 const http = require("http");
 const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 const pkg = require("../package.json");
 const RELEASE_TRUST=require("../release-trust.json");
@@ -45,6 +45,9 @@ const EN = {
   "下载 {name} …": "Downloading {name} …",
   "下载的文件和发布时的校验值对不上，可能被篡改或下载不完整，不安装。": "The download doesn't match the release's checksum; it may be tampered with or incomplete. Not installing.",
   "校验通过。": "Checksum OK.",
+  "正在解压并检查安装包 …": "Unpacking and checking the package …",
+  "正在安装到 {path} …": "Installing to {path} …",
+  "正在启动 Attention …": "Starting Attention …",
   "解压失败：{error}": "Couldn't unpack: {error}",
   "安装包里没有 Attention.app。": "The package has no Attention.app.",
   "安装包的签名检查没有通过，不安装。": "The package's signature check failed; not installing.",
@@ -84,7 +87,23 @@ function T(text, values = {}) {
   for (const [name, value] of Object.entries(values)) out = out.split("{" + name + "}").join(String(value));
   return out;
 }
-function say(text) { process.stdout.write(text + "\n"); }
+function say(text) { process.stdout.write((spinning ? "\r\x1b[K" : "") + text + "\n"); }
+// A spinner for the slow steps, so the terminal doesn't look stuck. It runs in its own tiny process because most of
+// these steps block this one (spawnSync, hashing). Without a terminal (CI, the app's updater) it just prints the line.
+const SPINNER = `const label=process.argv[1],frames="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",start=Date.now();let i=0;
+setInterval(()=>{const s=Math.floor((Date.now()-start)/1000);process.stdout.write("\\r\\x1b[K"+frames[i++%frames.length]+" "+label+(s>=5?" ("+s+"s)":""));},80);`;
+let spinning = null;
+function spin(label) {
+  stopSpin();
+  if (!process.stdout.isTTY) { say(label); return; }
+  spinning = spawn(process.execPath, ["-e", SPINNER, label], { stdio: ["ignore", "inherit", "ignore"] });
+}
+function stopSpin() {
+  if (!spinning) return;
+  spinning.kill("SIGKILL"); spinning = null;
+  process.stdout.write("\r\x1b[K");
+}
+process.on("exit", () => { if (spinning) spinning.kill("SIGKILL"); });
 function fail(text) { throw new Error(text); }
 function run(cmd, args, options = {}) {
   const result = spawnSync(cmd, args, { encoding: "utf8", ...options });
@@ -220,13 +239,15 @@ async function download(info) {
     const expected=sumText.toString("utf8").split("\n").map(line=>line.trim().split(/\s+/)).find(parts=>parts[1] && parts[1].replace(/^\*/,"")===asset.name);
     if(!expected || !/^[a-fA-F0-9]{64}$/.test(expected[0]) || expected[0].toLowerCase()!==actual || actual!==signed.sha256 || fs.statSync(file).size!==signed.bytes)failTagged("verify", "checksum_failed", T("下载的文件和发布时的校验值对不上，可能被篡改或下载不完整，不安装。"));
     say(T("校验通过。"));
+    spin(T("正在解压并检查安装包 …"));
     const unzip=run("/usr/bin/ditto",["-x","-k",file,dir],{timeout:120000});
     if(!unzip.ok)failTagged("unpack", "install_failed", T("解压失败：{error}",{error:unzip.err}));
     const app=path.join(dir,APP_NAME);
     if(!fs.existsSync(app) || fs.lstatSync(app).isSymbolicLink())failTagged("unpack", "install_failed", T("安装包里没有 Attention.app。"));
     if(!run("/usr/bin/codesign",["--verify","--deep","--strict",app],{timeout:30000}).ok)failTagged("verify", "signature_failed", T("安装包的签名检查没有通过，不安装。"));
+    stopSpin();
     return app;
-  } catch(error) {fs.rmSync(dir,{recursive:true,force:true});throw error;}
+  } catch(error) {stopSpin();fs.rmSync(dir,{recursive:true,force:true});throw error;}
 }
 
 // ---- the running app -----------------------------------------------------------------------------------------
@@ -526,9 +547,12 @@ function moveToBackup(app) {
   if(!run("/bin/mv", [app, path.join(BACKUPS, name)],{timeout:30000}).ok)throw Error("Backup move failed; not continuing");
   return name;
 }
-function doctor(app, model) {
+function doctor(app, model, label) {
   const args = ["check"]; if (model) args.push("--model");
-  const result = spawnSync(backend(app), args, { stdio: "inherit" });
+  if (label) spin(label);
+  const result = spawnSync(backend(app), args, { encoding: "utf8", stdio: ["inherit", "pipe", "pipe"] });
+  stopSpin();
+  process.stdout.write(result.stdout || ""); process.stderr.write(result.stderr || "");
   return result.status === 0;
 }
 
@@ -580,17 +604,20 @@ async function install(version, mustBeNewer,fromApp=false) {
     const target = path.join(current ? path.dirname(current) : targetDir(), APP_NAME);
     fs.mkdirSync(BACKUPS,{recursive:true,mode:0o700});
     const backup=path.join(BACKUPS,`Attention-${current?appVersion(current):"new"}-${Date.now()}.app`);
+    const ops=bundleOperations(current),record=ops.journal;
+    // The spinner follows the transaction: installing, then starting the new copy.
+    ops.journal=state=>{record(state);if(state.phase==="starting")spin(T("正在启动 Attention …"));};
+    spin(T("正在安装到 {path} …",{path:path.dirname(target)}));
     try {
-      await replaceBundle(fresh,target,backup,bundleOperations(current));
-    }finally{fs.rmSync(path.dirname(fresh),{recursive:true,force:true});}
+      await replaceBundle(fresh,target,backup,ops);
+    }finally{stopSpin();fs.rmSync(path.dirname(fresh),{recursive:true,force:true});}
   say(T("✓ Attention {version} 已安装在 {path}", { version: latest, path: target }));
   if(fromApp)return; // app update never triggers an extra paid model probe
   if (!tools.claude) {
     say(T("\n第一次打开时，在工作窗口里选 Codex，窗口会检查它能不能运行秘书。"));
     return;
   }
-  say(T("正在检查你的 Claude Code 能不能运行秘书 …"));
-  if (doctor(target, true)) {
+  if (doctor(target, true, T("正在检查你的 Claude Code 能不能运行秘书 …"))) {
     say(T("\n第一次启动时，在工作窗口的「秘书」页面里会看到 Claude 问是否信任这个文件夹，选 “Yes, I trust this folder” 回车即可。"));
   } else {
     say(T("\n按上面的提示处理好以后，在工作窗口里点「重新检查」，或运行 attention doctor。"));
@@ -654,7 +681,7 @@ async function main() {
     case "recover": return withInstallLock(()=>recover());
     case "rollback": return withInstallLock(()=>rollback());
     case "uninstall": return withInstallLock(()=>uninstall());
-    case "doctor": { const app = installedApp(); if (!app) fail(T("还没有安装 Attention，先运行 attention install。")); process.exit(doctor(app, true) ? 0 : 2); }
+    case "doctor": { const app = installedApp(); if (!app) fail(T("还没有安装 Attention，先运行 attention install。")); process.exit(doctor(app, true, T("正在检查你的 Claude Code 能不能运行秘书 …")) ? 0 : 2); }
     case "open": { const app = installedApp(); if (!app) fail(T("还没有安装 Attention。")); run("/usr/bin/open", [app]); return; }
     case "--version": case "-v": say(pkg.version); return;
     default:
@@ -670,4 +697,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(error => {process.stderr.write("✗ "+error.message+"\n");process.exitCode=1;});
-else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups };
+else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say };

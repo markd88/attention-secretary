@@ -20,20 +20,24 @@ same topic word. If there is one, ask this first and nothing else:
 
 ## 2. Ask what is missing
 
-Fill in what you can from the user's words, earlier messages and saved knowledge. Ask only what you cannot infer and
-what changes how the item is tracked; at most three questions, in one message:
+The user usually says what to do, but not which line it belongs to or when it's due. Those two shape how the item is
+tracked, so ask about them whenever the user hasn't said, even for a small errand. Fill in the rest yourself from
+their words, earlier messages and saved knowledge. At most three questions, in one message:
 
-- what "done" means, when the result is unclear;
-- a real deadline: is there one, and is it firm or rough? Never invent one;
-- the first step, when it isn't obvious;
+- **the line** (the area of work it belongs to, from get_overview's lines): recommend the one that fits best and
+  name one or two others; if none fits, suggest a new one. With no lines yet, suggest one;
+- **the deadline**: is there one, and is it firm or rough? Never invent one; "没有" is a fine answer;
+- what "done" means, only when the result is unclear;
+- the first step, only when it isn't obvious;
 - a project folder, only for work on code or files (see attention-dispatch). Not for errands.
 
-A small errand ("周五前交报销") usually needs no questions: go straight to the draft.
+> 这件事归到哪条线？我觉得是「创业」，也可能是「工作」。有截止时间吗？
 
 ## 3. Show the draft
 
 > 准备记成：
 > - **事项**：准备 Attention 开源
+> - **线**：创业
 > - **做完是指**：GitHub 公开仓库、README、可下载的 DMG
 > - **截止**：没定
 > - **下一步**：列出开源前要清理的内容
@@ -41,15 +45,18 @@ A small errand ("周五前交报销") usually needs no questions: go straight to
 >
 > 这样记可以吗？要改哪里直接说。
 
-Keep each line short and in the user's language. Leave out the folder line when it doesn't apply. If the user changes
+Keep each line short and in the user's language. Mark a line that doesn't exist yet: **线**：创业（新建）. If the user
+said it belongs to no line, write **线**：不归线. Leave out the folder line when it doesn't apply. If the user changes
 a line, apply it; show the draft again only when the change is substantial.
 
 ## 4. Write it on their yes
 
-- create_item with `confirmed_by` = the ID of the user's approving message (input event IDs are in your context;
-  read_input can check one). Use exactly what they approved: title, "做完是指" in summary, next_action, deadline.
+- create_item with `confirmed_by` = the ID of the user's approving message: read_input with `latest` right after
+  their yes returns it. Use exactly what they approved: title, "做完是指" in summary, next_action, deadline.
 - Deadline: a date the user gave with "必须 / 截止 / 最晚" is `hard`; a rough one ("大概月底") is `soft`; one you
   worked out from the record is `inferred` with its reason in `rule`. No date → no deadline.
+- Line: project_id = the line's id. A new line in the approved draft: create_line with the same `confirmed_by` first,
+  then use the id it returns. "不归线": no project_id.
 - Project folder: set project_dir only to a folder the user named.
 - Then answer in one line: 记好了。 Don't repeat the draft.
 - If the new item qualifies for pre-research (see attention-dispatch), you may start it right away instead of waiting
@@ -58,6 +65,7 @@ a line, apply it; show the draft again only when the change is substantial.
 ## When to skip steps
 
 - The user says to just add it ("直接记", "先记下", "别问了"): skip 1–3, add what you know with `confirmed_by` = that
-  message, then show in one or two lines what you recorded so they can correct it.
+  message (an existing line if one clearly fits, never a new one), then show in one or two lines what you recorded so
+  they can correct it.
 - A preference, fact or decision (not something to do): save_knowledge, not an item; no draft needed.
 - Changing an existing item (progress, next step, a detail the user just told you) is update_item, not this Skill.

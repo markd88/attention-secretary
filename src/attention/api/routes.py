@@ -116,16 +116,6 @@ def create_app(host, paths, settings) -> FastAPI:
             host.setup = None  # re-check so the explanation is shown in the new language
         return {"language": language}
 
-    @app.post("/v1/updates")
-    async def update_settings(request: Request):
-        """Turn the once-a-day new-version check on or off."""
-        auth.require_user(request, write=True)
-        body = await request.json()
-        if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
-            raise HTTPException(422, "enabled must be true or false")
-        host.updates.set_enabled(body["enabled"])
-        return host.updates.state()
-
     @app.post("/v1/updates/check")
     async def check_update_now(request: Request):
         """The user clicked "检查更新": ask GitHub for the latest version now."""
