@@ -490,8 +490,14 @@ def test_secretary_cannot_close_an_executor_the_user_talked_to(office):
     time.sleep(0.2)
     host.terminals.poll()
     assert host.terminals.get(execution_id) is not None  # the user's conversation is not cut off
-    host.terminals.get(execution_id).last_activity -= 3 * 3600
-    assert wait_for(lambda: host.terminals.get(execution_id) is None, host)  # only long inactivity frees it
+    def idle_for_hours():
+        # Keep it aged: on a slow Mac the echo of the user's line can arrive late and count as fresh activity.
+        terminal = host.terminals.get(execution_id)
+        if terminal is None:
+            return True
+        terminal.last_activity = time.time() - 3 * 3600
+        return False
+    assert wait_for(idle_for_hours, host)  # only long inactivity frees it
 
 
 def test_only_secretary_run_executors_count_against_the_limit(office):
