@@ -454,6 +454,8 @@
     $("pet-visible").addEventListener("change", () => window.webkit.messageHandlers.setPetVisible.postMessage($("pet-visible").checked));
   }
   window.ddSetPetVisible = visible => { $("pet-visible").checked = !!visible; };
+  // The Dock icon or the menu bar brought the window back: stay on the same page, just bring its data up to date.
+  window.ddWindowOpened = () => { if(capability) refresh(); };
   $("check-update").addEventListener("click",async () => {
     const button = $("check-update"); button.disabled = true; button.textContent = t("正在检查…");
     try {

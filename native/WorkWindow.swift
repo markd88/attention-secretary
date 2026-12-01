@@ -193,7 +193,9 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         web.evaluateJavaScript("window.ddWindowOpened && window.ddWindowOpened();",completionHandler:nil)
         client.connect { result in
             switch result {
-            case .success(let endpoint): self.load(endpoint)
+            // Same background as the page already shows: keep the page (and the tab the user is on); it refreshes
+            // itself through ddWindowOpened. Only a restarted background or the disconnected screen loads it anew.
+            case .success(let endpoint): self.reconnect(endpoint)
             case .failure:
                 if self.userQuitBefore() {
                     self.showDisconnected(.firstStart)
