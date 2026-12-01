@@ -647,3 +647,30 @@ def test_broken_claude_counts_as_unavailable_for_a_task(office, tmp_path):
     assert host.tools_available()["claude"] is False
     with pytest.raises(ToolUnavailable, match="用不了"):
         asyncio.run(host.open_task_session(USER, item["id"]))
+
+
+def test_a_turn_whose_hook_never_reported_ends_from_claudes_own_record(office, tmp_path):
+    """Once a Stop hook hung for over ten minutes and the secretary looked busy for ever. Claude's record says the
+    turn is over (a final answer, then quiet): end it, and ignore the hook's late report of that same turn."""
+    host, clock = office
+    tick(host)
+    assert wait_for(lambda: "READY" in screen(host), host)
+    terminal = host.terminals.get(SECRETARY)
+    terminal.idle, terminal.prompted, terminal.session_id = False, True, "s-stuck"
+    transcript = tmp_path / "record" / "s-stuck.jsonl"
+    transcript.parent.mkdir()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 200))
+    transcript.write_text(json.dumps({"type": "assistant", "timestamp": stamp, "message": {"stop_reason": "end_turn"}}) + "\n")
+    terminal.transcript = transcript
+    terminal.last_hook_at = time.time() - 10      # its hook spoke recently: wait
+    host.terminals.poll()
+    assert terminal.idle is False
+    terminal.last_hook_at = time.time() - 200     # quiet long enough after the final answer
+    host.terminals.poll()
+    assert terminal.idle is True
+    turns = terminal.turns
+    with open(terminal.hook_file, "a") as stream:  # the hung hook finally reports the same turn
+        stream.write(json.dumps({"hook_event_name": "Stop", "session_id": "s-stuck"}) + "\n")
+    terminal.idle = False                          # (as if something else were going on)
+    host.terminals._read_hooks(terminal)
+    assert terminal.turns == turns and terminal.idle is False   # not counted as a second turn ending

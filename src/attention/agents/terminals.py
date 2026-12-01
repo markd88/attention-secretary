@@ -108,6 +108,10 @@ class Terminal:
         self.submitted_at = 0.0     # when the user last pressed Enter on some text
         self.closing_since = None  # asked to exit; poll() finishes it once the process is gone
         self.retry_after = 0.0  # after a failed turn, Host messages wait until then
+        self.last_hook_at = time.time()  # the last line its hooks wrote
+        self.fallback_checked_at = 0.0   # the last look at Claude's own record for a turn its hook never reported
+        self.skip_late_stop = False      # that turn was ended from the record: its hook may still report it, once
+        self.transcript = None           # Claude's own record of this session, once found
 
     @property
     def run_id(self):
@@ -219,7 +223,7 @@ class TerminalManager:
         hook_file = directory / f"stop-{key}.jsonl"
         hook_file.write_text("")
         hook_file.chmod(0o600)
-        hook = [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file)))}]}]
+        hook = _hook_config(hook_file)
         settings_path = directory / f"settings-{key}.json"
         _private_json(settings_path, {"hooks": {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook}})
         user = getattr(self.host.adapter, "user_claude", None)
@@ -275,7 +279,7 @@ class TerminalManager:
         if getattr(request, "tool", "claude") == "codex":
             return self._spawn_codex(key, title, request, argv, spec, home, hook_file, prompt, instructions)
         settings = json.loads(settings_path.read_text())
-        hook = [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file)))}]}]
+        hook = _hook_config(hook_file)
         settings["hooks"] = {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook}
         settings["skipDangerousModePermissionPrompt"] = True  # the bypass-mode confirmation defaults to "No, exit"
         _private_json(settings_path, settings)
@@ -370,6 +374,8 @@ class TerminalManager:
                 continue
             self._drain(terminal)
             self._read_hooks(terminal)
+            if self._turn_ended_without_hook(terminal):
+                self._read_hooks(terminal)
             self._compact_hook_log(terminal)
             if terminal.process.poll() is not None:
                 self._finish(terminal)
@@ -382,6 +388,39 @@ class TerminalManager:
                 self._refresh_lease(terminal)
                 self._retry_submit(terminal)
                 self._maybe_close(terminal)
+
+    def _turn_ended_without_hook(self, terminal) -> bool:
+        """A turn whose Stop hook never reported (it once hung for over ten minutes) would look busy for ever. Claude's
+        own record says when a turn is over: its last message is a final answer and nothing came after. After a quiet
+        while, end the turn as if the hook had reported it; a late report of the same turn is then ignored."""
+        now = time.time()
+        if (terminal.idle or not terminal.prompted or getattr(terminal, "tool", "claude") != "claude" or not terminal.session_id
+                or now - terminal.last_hook_at < TURN_END_GRACE or now - terminal.fallback_checked_at < 30):
+            return False
+        terminal.fallback_checked_at = now
+        if terminal.transcript is None:
+            terminal.transcript = self._find_transcript(terminal)
+        if terminal.transcript is None or not _final_answer_before(terminal.transcript, now - TURN_END_GRACE):
+            return False
+        line = json.dumps({"hook_event_name": "Stop", "session_id": terminal.session_id, "attention_fallback": True})
+        try:
+            fd = os.open(terminal.hook_file, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            try:
+                os.write(fd, (line + "\n").encode())
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
+        terminal.skip_late_stop = True
+        return True
+
+    def _find_transcript(self, terminal):
+        roots = [Path(terminal.config_dir) / "projects", Path(terminal.config_dir) / ".claude" / "projects",
+                 self.claude_dir() / "projects"] if terminal.config_dir else [self.claude_dir() / "projects"]
+        for root in roots:
+            for path in root.glob(f"*/{terminal.session_id}.jsonl"):
+                return path
+        return None
 
     def request_close(self, key):
         terminal = self.get(key)
@@ -520,7 +559,13 @@ class TerminalManager:
             if getattr(terminal, "tool", "claude") == "codex":
                 from attention.agents.codex import turn_ended
                 payload = turn_ended(payload) or payload
+            terminal.last_hook_at = time.time()
+            if (payload.get("hook_event_name") in ("Stop", "StopFailure") and terminal.skip_late_stop
+                    and not payload.get("attention_fallback")):
+                terminal.skip_late_stop = False   # the late report of a turn already ended from Claude's record
+                continue
             if payload.get("hook_event_name") == "UserPromptSubmit":
+                terminal.skip_late_stop = False
                 terminal.idle = False  # a turn really started
                 exact = " ".join(str(payload.get("prompt", "")).split()) in terminal.injected
                 receipt = (terminal.host_delivery_id is not None
@@ -841,11 +886,61 @@ class TerminalManager:
             del self.terminals[key]
 
 
+HOOK_TIMEOUT = 30  # seconds; Claude's default is ten minutes, and a turn isn't over for Attention until its hook ran
+
+
+def _hook_config(hook_file: Path) -> list:
+    return [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file))), "timeout": HOOK_TIMEOUT}]}]
+
+
+TURN_END_GRACE = 90  # seconds of quiet after a final answer before Claude's record is trusted over a missing hook
+
+
+def _final_answer_before(transcript: Path, cutoff: float) -> bool:
+    """Claude's record ends with a final answer (no tool call pending) written before `cutoff`."""
+    try:
+        with open(transcript, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - 512 * 1024))
+            lines = stream.read().splitlines()
+    except OSError:
+        return False
+    from datetime import datetime
+    for raw in reversed(lines):
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") not in ("assistant", "user"):
+            continue
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        if entry["type"] != "assistant" or message.get("stop_reason") not in ("end_turn", "stop_sequence"):
+            return False
+        try:
+            return datetime.fromisoformat(str(entry.get("timestamp")).replace("Z", "+00:00")).timestamp() <= cutoff
+        except ValueError:
+            return False
+    return False
+
+
+def packaged_hook() -> Path | None:
+    """The app's own tiny hook program (native/hook), next to the app's executable. Starting the whole backend for
+    each hook took over a second, and once over ten minutes, leaving a finished turn looking busy."""
+    import sys
+    if not getattr(sys, "frozen", False):
+        return None
+    helper = Path(sys.executable).resolve().parents[2] / "MacOS" / "attention-hook"   # Contents/Resources/backend/…
+    return helper if helper.is_file() and os.access(helper, os.X_OK) else None
+
+
 def _hook_script(hook_file: Path) -> Path:
-    """Run a bounded JSON parser with the same trusted Python/backend as Attention."""
+    """Run a bounded JSON parser shipped with Attention: the app's tiny hook program, else the same backend."""
     import sys
     script = hook_file.with_suffix(".sh")
-    if getattr(sys, "frozen", False):
+    helper = packaged_hook()
+    if helper is not None:
+        argv = [str(helper), str(hook_file)]
+    elif getattr(sys, "frozen", False):
         argv = [sys.executable, "terminal-hook", "--hook-file", str(hook_file)]
     else:
         argv = [sys.executable, "-I", str(Path(__file__).with_name("terminal_hook.py")), str(hook_file)]

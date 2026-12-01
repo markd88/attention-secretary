@@ -49,6 +49,9 @@ def build(output: Path, backend: Path | None = None) -> Path:
         minimum = re.search(r"<key>LSMinimumSystemVersion</key><string>([0-9.]+)</string>", (ROOT / "native/Info.plist").read_text()).group(1)
         target = f"{'arm64' if os.uname().machine == 'arm64' else 'x86_64'}-apple-macos{minimum}"
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-O", "-target", target, "-framework", "AppKit", "-framework", "WebKit", "-framework", "UserNotifications", *map(str, sources), "-o", str(executable)], cwd=ROOT, check=True)
+        # Claude Code's hook for Attention's terminals: a tiny program, so a hook doesn't start the whole backend.
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-O", "-target", target, str(ROOT / "native/hook/main.swift"),
+                        "-o", str(executable.parent / "attention-hook")], cwd=ROOT, check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
         os.rename(app, output)
