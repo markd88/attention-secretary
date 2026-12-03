@@ -110,6 +110,23 @@ Tell the secretary "this happens in `~/code/xxx`" and the task remembers the fol
 
 </details>
 
+<details>
+<summary>How it works</summary>
+
+The secretary isn't running all the time. It wakes up when something happens, does one round of work, writes down
+what it needs to remember, and goes back to sleep:
+
+- **Inbox**: your messages, scheduled check-ins and reports from its sessions queue up first, and it handles them one
+  round at a time.
+- **Timers**: a check-in every 30 minutes, plus follow-ups it sets for itself.
+- **Memory**: your items, what it has learned about you and its own notes live in Attention, not in a chat history.
+- **Permissions**: new items, marking things done and anything outward-facing wait for your yes.
+- **Saying less**: it reaches you through Today, Needs you and a few notifications, not a stream of messages.
+
+Further reading: [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)
+
+</details>
+
 ## Build from source
 
 You need Python 3.12, the Xcode command line tools and Node.js (for some tests).
