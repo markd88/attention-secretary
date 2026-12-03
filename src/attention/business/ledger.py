@@ -224,13 +224,16 @@ class Ledger:
                 counts[stage] = counts.get(stage, 0) + 1
         return counts
 
-    def list_items(self, query: str = "", limit: int = 100, offset: int = 0, snapshot: str | None = None) -> dict:
+    def list_items(self, query: str = "", limit: int = 100, offset: int = 0, snapshot: str | None = None,
+                   open_only: bool = False) -> dict:
         if not 1 <= limit <= 200 or offset < 0 or len(query) > 500:
             raise ValueError("Invalid item query")
         if snapshot is not None and (len(snapshot) != 64 or any(c not in "0123456789abcdef" for c in snapshot)):
             raise ValueError("Invalid item snapshot")
         escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         condition = "collection='items' AND archived=0"
+        if open_only:   # the window's list: done or cancelled work is off it
+            condition += " AND json_extract(body_json,'$.stage') NOT IN ('completed','cancelled')"
         args = []
         if query:
             condition += " AND body_json LIKE ? ESCAPE '\\'"

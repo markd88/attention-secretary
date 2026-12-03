@@ -104,3 +104,13 @@ def test_knowledge_correction_preserves_versions_and_provenance(store):
     assert history[1]["data"]["content"] == "Brief summaries"
     assert ledger.search_knowledge("evidence")[0]["id"] == saved["id"]
     assert ledger.search_knowledge("%") == []
+
+
+def test_the_windows_list_leaves_out_done_and_cancelled_work(store):
+    ledger = Ledger(store)
+    event_id = source(store)
+    for title, stage in (("还在做", "in_progress"), ("做完了", "completed"), ("不做了", "cancelled")):
+        ledger.create_item({"title": title, "stage": stage}, USER, [event_id])
+    assert ledger.list_items()["total"] == 3                                   # the secretary still sees everything
+    page = ledger.list_items(open_only=True)
+    assert page["total"] == 1 and [item["title"] for item in page["items"]] == ["还在做"]

@@ -156,10 +156,11 @@ def mount_secretary_api(app, host, auth):
         }
 
     @app.get("/v1/items")
-    async def items(request: Request, query: str = "", limit: int = 100, offset: int = 0, snapshot: str | None = None):
+    async def items(request: Request, query: str = "", limit: int = 100, offset: int = 0, snapshot: str | None = None,
+                    open_only: bool = False):
         auth.require_user(request)
         try:
-            page = host.ledger.list_items(query, limit, offset, snapshot)
+            page = host.ledger.list_items(query, limit, offset, snapshot, open_only)
             for item in page["items"]:
                 item["execution_entry"] = execution_entry(host, item["id"])
             return page

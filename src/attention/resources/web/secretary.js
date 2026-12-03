@@ -411,7 +411,7 @@
     return row;
   }
   function renderItems(root, values) {
-    const visible = values;  // every item; finished and cancelled ones sort to the end of their group
+    const visible = values;  // open work only (open_only): done or cancelled items are off the list
     if(!visible.length) { empty(root,t("还没有匹配的事项。")); return; }
     const streams = new Map((office.workstreams || []).map(value => [value.id,value]));
     const groups = new Map();
@@ -754,6 +754,9 @@
       await json(`/v1/items/${encodeURIComponent(ident)}`,{fields:{stage:"completed"},expected_revision:item.revision});
       window.webkit?.messageHandlers?.itemCompleted?.postMessage(ident);
       await openItem(ident); await refresh();
+      // It leaves the list; say where it went so it doesn't look lost.
+      const said = t("已完成，不再显示在列表里。秘书仍然记得这件事，需要时问它就行。");
+      announce(said); setTimeout(() => { if($("notice").textContent === said) announce(""); }, 6000);
     }));
     // Move the task's session to the other tool, with its progress (shown once it has a session).
     const TOOL_NAME = {claude:"Claude Code", codex:"Codex"};
@@ -762,8 +765,9 @@
       const moved = await json(`/v1/items/${encodeURIComponent(ident)}/tool`,{tool:other});
       await showExecutionTab(moved.terminal);
     }));
-    const remove = button(t("删除任务"),async () => {
-      if(!window.confirm(t("删除“{title}”？删除后不再出现在全部事项里，相关执行也会停止。",{title: item.title}))) return;
+    // Not erased: the record stays on this Mac, but the item leaves the lists and the secretary stops tracking it.
+    const remove = button(t("移除"),async () => {
+      if(!window.confirm(t("移除“{title}”？它会从列表里拿掉，秘书也不再跟进，正在进行的执行会停下。记录仍保留在你电脑上。",{title: item.title}))) return;
       await json(`/v1/items/${encodeURIComponent(ident)}/delete`,{expected_revision:item.revision});
       $("detail-dialog").close(); signatures.delete("item-list"); await refresh();
     });
@@ -1146,7 +1150,7 @@
     const snapshot=offset ? itemPage.snapshot : null;
     itemPage={...itemPage,request,loading:true};renderItemPage();
     try {
-      const data=await json(`/v1/items?query=${encodeURIComponent(query)}&limit=200&offset=${offset}${snapshot ? `&snapshot=${snapshot}` : ""}`);
+      const data=await json(`/v1/items?query=${encodeURIComponent(query)}&open_only=true&limit=200&offset=${offset}${snapshot ? `&snapshot=${snapshot}` : ""}`);
       if(request!==itemPage.request || query!==$("item-search").value.trim())return;
       if(offset && data.snapshot!==snapshot) { await loadItems(true); return; }
       const items=offset ? [...itemPage.items,...data.items] : data.items;
