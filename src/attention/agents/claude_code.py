@@ -252,8 +252,8 @@ class ClaudeCodeAdapter:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(process.pid, sig)
-            except ProcessLookupError:
-                return
+            except (ProcessLookupError, PermissionError):
+                return   # already gone (macOS answers EPERM for a group whose leader just exited); never another's
             try:
                 await asyncio.wait_for(process.wait(), timeout=2)
                 return

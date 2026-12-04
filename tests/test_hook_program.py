@@ -35,7 +35,13 @@ def run_hook(request, tmp_path):
         binary = request.getfixturevalue("program")
         command = lambda hook_file: [str(binary), str(hook_file)]
     else:
-        command = lambda hook_file: [str(_hook_script(hook_file))]
+        import threading
+        scripts, guard = {}, threading.Lock()
+        def command(hook_file):   # written once: rewriting it while another thread runs it gives "Exec format error"
+            with guard:
+                if hook_file not in scripts:
+                    scripts[hook_file] = _hook_script(hook_file)
+            return [str(scripts[hook_file])]
     def run(hook_file, payload, timeout=20):
         return subprocess.run(command(hook_file), input=json.dumps(payload, ensure_ascii=False), capture_output=True,
                               text=True, timeout=timeout).stdout
