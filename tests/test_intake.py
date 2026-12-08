@@ -83,3 +83,14 @@ def test_asked_to_delete_an_item_the_secretary_points_to_the_remove_menu():
     assert "asks you to delete or remove an item" in rules
     assert "「⋯」" in rules and "「移除」" in rules
     assert "Do not set it to cancelled first" in rules
+
+
+def test_the_secretary_ends_with_one_open_next_step_question_not_yes_no_proposals():
+    """User feedback 2026-12-07: after closing one item it asked "Should I also close X?" about two others.
+    Bringing up outdated items is fine; ask about them in one open what-next question, not item by item."""
+    rules = (Path(__file__).resolve().parents[1] / "src/attention/resources/secretary.md").read_text()
+    assert "End a reply with at most one question" in rules
+    assert "接下来想先推进哪件？" in rules
+    assert "not yes/no proposals" in rules
+    assert "Bringing up other items" in rules and "rather than asking item by item" in rules
+    assert "whether to ask about outdated items" not in rules

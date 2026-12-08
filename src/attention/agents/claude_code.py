@@ -148,7 +148,11 @@ class ClaudeCodeAdapter:
             # Attention's rules first; the user's persona shapes style and preferences only.
             combined = home / "secretary-prompt.md"
             combined.write_text(prompt.read_text(encoding="utf-8")
-                                + f"\n\nThe user's interface language is {language_name()}. Write to the user in it unless they write to you in another language; the short Host lines they see are also in it.\n"
+                                + f"\n\nThe user's interface language is {language_name()}. Reply in the language of the user's own words. "
+                                  "The window adds text around them in the interface language, such as 'About \"<title>\": ' before what "
+                                  "they type about an item; that text and item titles are not the user's words. Use the interface "
+                                  "language when a message has no words of the user's own (scheduled checks, execution reports); "
+                                  "the short Host lines they see are also in it.\n"
                                 + (PERSONA_HEADER + persona.strip() + "\n" if persona.strip() else ""), encoding="utf-8")
             prompt = combined
         argv += ["--system-prompt-file", str(prompt)]

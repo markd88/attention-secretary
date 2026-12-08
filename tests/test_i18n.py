@@ -140,5 +140,7 @@ def test_secretary_prompt_follows_language_even_without_a_kit(tmp_path):
     spec = adapter.build_launch(request, context)
     prompt = Path(spec.argv[spec.argv.index("--system-prompt-file") + 1]).read_text()
     assert "interface language is English" in prompt
-    assert "unless they write to you in another language" in prompt
+    assert "Reply in the language of the user's own words" in prompt
+    # The window puts 'About "<title>": ' (in the interface language) before what the user types; that isn't theirs.
+    assert 'About "<title>":' in prompt and "item titles are not the user's words" in prompt
 
