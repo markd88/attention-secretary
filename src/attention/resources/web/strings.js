@@ -72,6 +72,7 @@ window.ATTENTION_STRINGS = {
     "秘书终端正在启动……": "Starting the secretary terminal…",
     "模型连接未就绪，终端暂不可用。": "The model connection isn't ready; terminals are unavailable.",
     "会话已结束。秘书会在需要时从同一个会话重新打开。": "Session ended. The secretary reopens the same session when needed.",
+    "秘书正在重新打开……": "The secretary is reopening…",
     // status, offline and errors
     "{name}工作中": "{name} is working",
     "{name}休息中": "{name} is resting",

@@ -967,6 +967,17 @@
     setTerminalLoading(true);
     streamTerminal(key, xterm);
   }
+  async function secretaryReopened(key, controller) {
+    while(term.key === key && capability && !controller.signal.aborted) {
+      await new Promise(resolve => setTimeout(resolve,2000));
+      try {
+        const data = await json("/v1/terminals");
+        if(term.key !== key || controller.signal.aborted) return false;
+        if(data.terminals.some(tab => tab.key === key && tab.open)) return true;
+      } catch {}
+    }
+    return false;
+  }
   async function streamTerminal(key, xterm) {
     let offset = 0;
     const controller = new AbortController(); term.abort = controller;
@@ -977,7 +988,7 @@
         if(!response.ok) throw new Error(String(response.status));
         const reader = response.body.getReader(), decoder = new TextDecoder();
         let buffer = "";
-        for(;;) {
+        read: for(;;) {
           const {value, done} = await reader.read();
           if(done) break;
           buffer += decoder.decode(value,{stream:true});
@@ -989,7 +1000,15 @@
             if(chunk.truncated || chunk.start > offset) xterm.write("\r\n["+t("输出缓冲已截断，较早内容不可用。")+"]\r\n");
             if(chunk.data) { const bytes = Uint8Array.from(atob(chunk.data),c => c.charCodeAt(0)); xterm.write(bytes); terminalOutputArrived(bytes); }
             offset = chunk.offset;
-            if(chunk.open === false) { setTerminalLoading(false); xterm.write("\r\n\x1b[2m[" + t("会话已结束。秘书会在需要时从同一个会话重新打开。") + "]\x1b[0m\r\n"); return; }
+            if(chunk.open === false) {
+              setTerminalLoading(false);
+              if(key !== "secretary") { xterm.write("\r\n\x1b[2m[" + t("会话已结束。秘书会在需要时从同一个会话重新打开。") + "]\x1b[0m\r\n"); return; }
+              // The secretary restarts on the same session (a Skill added, the language changed): wait and rejoin it.
+              xterm.write("\r\n\x1b[2m[" + t("秘书正在重新打开……") + "]\x1b[0m\r\n");
+              if(!await secretaryReopened(key, controller)) return;
+              xterm.reset(); offset = 0; setTerminalLoading(true);
+              break read;
+            }
           }
         }
       } catch(error) {

@@ -45,3 +45,12 @@ def test_actual_terminal_input_queue_scopes_serializes_and_never_auto_replays():
                              str(ROOT / "src/attention/resources/web/secretary.js")], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "no automatic replay" in result.stdout
+
+
+def test_the_secretary_window_rejoins_the_reopened_session_instead_of_ending():
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    result = subprocess.run(["node", str(ROOT / "tests/js/terminal_reconnect_harness.js"),
+                             str(ROOT / "src/attention/resources/web/secretary.js")], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "rejoins the reopened session" in result.stdout
