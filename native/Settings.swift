@@ -62,6 +62,11 @@ struct AppChannel: Equatable {
     var launchAgentName: String { serviceLabel + ".plist" }
     func runtimeRoot(home: URL) -> URL { home.appendingPathComponent(isDev ? ".attention-dev" : ".attention") }
     func launchAgent(home: URL) -> URL { home.appendingPathComponent("Library/LaunchAgents/" + launchAgentName) }
+    /// A window title or other name with the dev build's name in it: "Attention · …" becomes "Attention Dev · …".
+    func brand(_ text: String) -> String {
+        guard isDev, let range = text.range(of: "Attention") else { return text }
+        return text.replacingCharacters(in: range, with: "Attention Dev")
+    }
     static func from(info: [String: Any]?) -> AppChannel { info?["AttentionChannel"] as? String == "dev" ? .dev : .stable }
     static var current: AppChannel { from(info: Bundle.main.infoDictionary) }
 }

@@ -54,7 +54,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         web = WKWebView(frame: .zero, configuration: config)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
-        window.title = L("Attention · 工作窗口")
+        window.title = AppChannel.current.brand(L("Attention · 工作窗口"))
         window.isReleasedWhenClosed = false
         window.delegate=self
         window.minSize = NSSize(width: 680, height: 480)
@@ -281,7 +281,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             }
         }
     }
-    func applyLanguage() { window.title = L("Attention · 工作窗口") }
+    func applyLanguage() { window.title = AppChannel.current.brand(L("Attention · 工作窗口")) }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
         if url.absoluteString == "about:blank" { decisionHandler(.allow); return }

@@ -33,6 +33,25 @@ def prepare_sources(root: Path, work: Path, channel: str) -> Path:
     return copy
 
 
+def bundled_channel(package: Path) -> str:
+    """The CHANNEL a built backend really carries, read from the frozen code itself, not from build-info.json."""
+    import dis
+    from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
+    executable = package / "attention-backend"
+    if not executable.is_file():
+        raise ValueError(f"No built backend in {package}")
+    with tempfile.TemporaryDirectory(prefix="attention-channel-check-") as temporary:
+        archive = Path(temporary) / "PYZ.pyz"
+        archive.write_bytes(CArchiveReader(str(executable)).extract("PYZ.pyz"))
+        code = ZlibArchiveReader(str(archive)).extract("attention.channel")
+    previous = None
+    for instruction in dis.get_instructions(code):
+        if instruction.opname == "STORE_NAME" and instruction.argval == "CHANNEL" and previous is not None:
+            return previous.argval
+        previous = instruction
+    raise ValueError("The built backend has no CHANNEL")
+
+
 def build(output: Path, channel: str = "stable") -> Path:
     if sys.version_info[:3] != (3, 12, 8):
         raise ValueError("Local release build requires the pinned Python 3.12.8 runtime")
@@ -64,6 +83,8 @@ def build(output: Path, channel: str = "stable") -> Path:
         if channel != "stable":
             info["channel"] = channel  # stable build-info stays exactly as before
         (package / "build-info.json").write_text(json.dumps(info, indent=2) + "\n")
+        if bundled_channel(package) != channel:  # PyInstaller bundled some other copy of the sources
+            raise ValueError(f"The built backend is not {channel}")
         os.rename(package, output)
     return output
 

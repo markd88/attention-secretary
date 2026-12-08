@@ -71,3 +71,18 @@ def test_dev_default_output():
     from build_app import default_output
     assert default_output("stable") == ROOT / "dist/Attention.app"
     assert default_output("dev") == ROOT / "dist/Attention Dev.app"
+
+
+DEV_BACKEND = ROOT / "dist/Attention Dev.app/Contents/Resources/backend"
+
+
+@pytest.mark.skipif(not (DEV_BACKEND / "attention-backend").exists(), reason="Run build_app.py --channel dev first")
+def test_bundled_channel_reads_the_frozen_backend():
+    from build_backend import bundled_channel
+    assert bundled_channel(DEV_BACKEND) == "dev"
+
+
+def test_bundled_channel_rejects_a_folder_without_a_backend(tmp_path):
+    from build_backend import bundled_channel
+    with pytest.raises(ValueError):
+        bundled_channel(tmp_path)

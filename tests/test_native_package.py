@@ -267,3 +267,13 @@ do {
     probe = lambda root, channel: subprocess.run([str(binary), str(bundle), str(root), str(home), str(node), channel], capture_output=True, text=True, timeout=5)
     assert probe(home / ".attention-dev", "dev").returncode == 2
     assert probe(home / ".attention", "stable").returncode == 0   # the same bundle path on stable still plans an update
+
+
+def test_native_channel_brands_window_titles(tmp_path):
+    binary = _compile_settings_probe(tmp_path, "brand", '''
+print(AppChannel.stable.brand("Attention · 工作窗口"))
+print(AppChannel.dev.brand("Attention · 工作窗口"))
+print(AppChannel.dev.brand("Attention · Work window"))
+''')
+    out = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5).stdout.splitlines()
+    assert out == ["Attention · 工作窗口", "Attention Dev · 工作窗口", "Attention Dev · Work window"]
