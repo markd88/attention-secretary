@@ -244,3 +244,4 @@ def test_deleting_closes_questions_its_executors_asked(client):
     assert delete(client, "t-code").status_code == 200
     with host.store.transaction() as connection:
         assert connection.execute("SELECT state FROM decisions WHERE decision_id=?", (asked,)).fetchone()[0] == "rejected"
+

@@ -51,12 +51,33 @@
     el.addEventListener("click",async () => { el.disabled = true; try { await action(); } catch(error) { announce(error.message); } finally { el.disabled = write && !fresh; } });
     return el;
   };
+  // Sections redraw when their data changes, often while the user is in them (the window refreshes every few
+  // seconds). Elements marked data-keep="<stable key>" keep what the user did there: an opened <details>, typed text,
+  // the cursor.
+  function keptState(root) {
+    const kept = new Map();
+    root.querySelectorAll("[data-keep]").forEach(el => kept.set(el.dataset.keep, {
+      open: el.open, value: el.value, focused: el === document.activeElement,
+      selection: el.selectionStart === undefined ? null : [el.selectionStart, el.selectionEnd]}));
+    return kept;
+  }
+  function restoreState(root, kept) {
+    root.querySelectorAll("[data-keep]").forEach(el => {
+      const was = kept.get(el.dataset.keep);
+      if(!was) return;
+      if(el.tagName === "DETAILS") el.open = was.open;
+      else if(typeof was.value === "string") el.value = was.value;
+      if(was.focused) { el.focus(); if(was.selection) el.setSelectionRange(...was.selection); }
+    });
+  }
   function renderOnce(id, value, render) {
     const signature = JSON.stringify(value);
     if(signatures.get(id) === signature) return;
-    signatures.set(id,signature); $(id).replaceChildren();
+    const root = $(id), kept = keptState(root);
+    signatures.set(id,signature); root.replaceChildren();
     // A failed render must not be remembered as done, or the section stays blank until the data changes.
-    try { render($(id),value); } catch(error) { signatures.delete(id); throw error; }
+    try { render(root,value); } catch(error) { signatures.delete(id); throw error; }
+    restoreState(root,kept);
   }
   async function api(path, body) {
     if(!capability) throw new Error(t("请从 Mac 应用打开工作窗口，建立本地连接。"));
@@ -98,6 +119,7 @@
   // item), made progress (with an optional note) and not today. Done and in-progress entries stay, dimmed, at the
   // bottom; not-today ones leave, with a few seconds to undo, and wait in "今天不做的" at the end to be put back.
   const todayUndo = {item:null, timer:null};
+  let todayChoicesFor = null;  // the entry whose three choices are open
   async function markToday(entry, state, note="") {
     const result = await json("/v1/home/today",{item_id:entry.item_id,text:entry.text,state,note});
     office.today_marks = result.marks; signatures.delete("today-items"); renderToday();
@@ -146,13 +168,11 @@
         const next = node("p","","today-next"); next.title = item.next_action;
         next.append(inlineMarkdown(t("下一步：{text}",{text:item.next_action}))); copyableInline(next); wrap.append(next);
       }
-      circle.addEventListener("click",async () => {
-        if(mark) { try { await markToday(entry,"clear"); } catch(error) { announce(error.message); } return; }
-        const open = wrap.querySelector(".today-choices");
-        if(open) { open.remove(); return; }
+      const showChoices = () => {
         const choices = node("div","","today-choices");
         const choose = (label,state) => { const b = node("button",t(label)); b.type = "button";
           b.addEventListener("click",async () => {
+            todayChoicesFor = null;
             try {
               if(state === "skip") { todayUndo.item = entry.item_id; clearTimeout(todayUndo.timer);
                 todayUndo.timer = setTimeout(() => { todayUndo.item = null; signatures.delete("today-items"); renderToday(); },5000); }
@@ -161,7 +181,15 @@
           }); return b; };
         choices.append(choose("做完了","done"),choose("做了一部分","progress"),choose("今天不做","skip"));
         wrap.append(choices);
+      };
+      circle.addEventListener("click",async () => {
+        if(mark) { try { await markToday(entry,"clear"); } catch(error) { announce(error.message); } return; }
+        const open = wrap.querySelector(".today-choices");
+        if(open) { open.remove(); todayChoicesFor = null; return; }
+        todayChoicesFor = entry.item_id; showChoices();
       });
+      // A redraw while the choices are open (the window refreshes every few seconds) shows them again.
+      if(!mark && todayChoicesFor === entry.item_id) showChoices();
       return wrap;
     };
     open.forEach(entry => root.append(row(entry)));
@@ -177,7 +205,7 @@
     }
     const later = skipped.filter(entry => entry.item_id !== value.undo);
     if(later.length) {
-      const box = node("details","","today-skipped"); box.append(node("summary",t("今天不做的 {n} 条",{n:later.length})));
+      const box = node("details","","today-skipped"); box.dataset.keep = "today-skipped"; box.append(node("summary",t("今天不做的 {n} 条",{n:later.length})));
       later.forEach(entry => {
         const line = node("div","","today-skipped-row"); line.append(node("span",entry.text));
         const back = node("button",t("放回今天"),"link-button"); back.type = "button";
@@ -342,13 +370,14 @@
         actions.append(button(t("保留"),() => send({approved:false}),true),remove);
         card.append(actions);
       } else if(proposal.kind === "goal_activation") {
-        const details = document.createElement("details"); details.append(node("summary",t("查看具体内容")),node("pre",JSON.stringify(proposal,null,2))); card.append(details);
+        const details = document.createElement("details"); details.dataset.keep = "details:" + decision.decision_id; details.append(node("summary",t("查看具体内容")),node("pre",JSON.stringify(proposal,null,2))); card.append(details);
         card.append(button(t("确认这项操作"),() => send({approved:true}),true),button(t("暂不执行"),() => send({approved:false}),true));
       } else if(proposal.reason === "terminal_delivery_uncertain") {
         card.append(node("p",t("消息可能已执行，请先核对当前状态；继续不会撤回已有改动。")));
         card.append(button(t("核对后继续"),()=>send({approved:true}),true),button(t("不再重发"),()=>send({approved:false}),true));
       } else {
         const input = document.createElement("textarea"); input.rows = 2; input.required = true; input.setAttribute("aria-label",t("你的决定"));
+        input.dataset.keep = "answer:" + decision.decision_id;
         const submit = node("button",t("告诉秘书")); submit.type = "submit"; submit.dataset.write = "";
         card.append(input,submit);
         card.addEventListener("submit",async event => {
@@ -715,19 +744,23 @@
     renderDone(data.items, new Date());
   }
   function renderDone(items, now) {
-    const groups = new Map(Object.keys(DONE_GROUPS).map(key => [key, []]));
-    items.forEach(item => groups.get(doneGroup(new Date(item.completed_at), now)).push(item));
     const thisWeek = items.filter(item => new Date(item.completed_at) >= startOfWeek(now)).length;
     $("done-summary").textContent = thisWeek ? t("本周做完 {n} 件",{n: thisWeek}) : "";
-    const root = $("done-list"); root.replaceChildren();
-    if(!items.length) { empty(root,t("做完的事会出现在这里。")); return; }
-    groups.forEach((values, key) => {
-      if(!values.length) return;
-      // Older days fold away so the page doesn't grow without end.
-      const group = node(key === "earlier" ? "details" : "section","","done-group");
-      group.append(node(key === "earlier" ? "summary" : "h2",t("{label} · {n} 件",{label: DONE_GROUPS[key], n: values.length})));
-      values.forEach(item => group.append(doneRow(item, key)));
-      root.append(group);
+    // The window refreshes every few seconds: redraw only when the list (or the day) changed.
+    renderOnce("done-list",{items, day: startOfDay(now).getTime(), lang},(root) => {
+      if(!items.length) { empty(root,t("做完的事会出现在这里。")); return; }
+      const groups = new Map(Object.keys(DONE_GROUPS).map(key => [key, []]));
+      items.forEach(item => groups.get(doneGroup(new Date(item.completed_at), now)).push(item));
+      groups.forEach((values, key) => {
+        if(!values.length) return;
+        // Older days fold away so the page doesn't grow without end.
+        const folded = key === "earlier";
+        const group = node(folded ? "details" : "section","","done-group");
+        if(folded) group.dataset.keep = "done-earlier";
+        group.append(node(folded ? "summary" : "h2",t("{label} · {n} 件",{label: DONE_GROUPS[key], n: values.length})));
+        values.forEach(item => group.append(doneRow(item, key)));
+        root.append(group);
+      });
     });
   }
   function doneRow(item, group) {
@@ -738,7 +771,9 @@
     const time = group === "today" || group === "yesterday"
       ? when.toLocaleTimeString(locale(),{hour:"2-digit",minute:"2-digit"})
       : when.toLocaleDateString(locale(),{month:"numeric",day:"numeric"});
-    row.append(title,node("span",time,"done-time"),moreMenu([[t("恢复"),() => restoreItem(item)],[t("删除"),() => deleteItem(item),"danger"]]));
+    const more = moreMenu([[t("恢复"),() => restoreItem(item)],[t("删除"),() => deleteItem(item),"danger"]]);
+    more.dataset.keep = "menu:" + item.id;
+    row.append(title,node("span",time,"done-time"),more);
     return row;
   }
   // A "⋯" button with a short menu: [label, action, class] entries.

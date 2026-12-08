@@ -1,4 +1,5 @@
 """App-owned resources and inert artifact delivery, not source-text snapshots."""
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import component
@@ -36,3 +37,18 @@ def test_markdown_script_not_executed(case, store):
 def test_artifact_route_rejects_traversal(case, store):
     app, client, headers, host, model = api(case, store)
     assert client.get("/v1/artifacts/..%2F..%2Fsecret", headers=headers).status_code in {400,404}
+
+
+def test_redraws_keep_what_the_user_opened_or_typed():
+    """User feedback 2026-12-08: 「更早」 folded itself a few seconds after it was opened. Sections redraw when data
+    changes; opened groups and menus, typed answers and the cursor must survive that."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/redraw_keeps_state_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "keep what the user opened" in result.stdout
