@@ -6,12 +6,13 @@ import json
 from pathlib import Path
 import sys
 
+from attention.channel import cli_default_root
 from attention.config import RuntimePaths
 from attention.contracts import ActorContext, RuntimeSettings
 from attention.diagnostics import diagnose
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="attention-app")
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="Inspect local CLI capabilities without model calls")
@@ -19,7 +20,7 @@ def main(argv: list[str] | None = None) -> int:
     doctor.add_argument("--cli-path", type=Path, help="Inspect an explicitly selected executable")
     for name in ("serve", "stop", "install"):
         command = commands.add_parser(name)
-        command.add_argument("--root-dir", type=Path, default=Path.home() / ".attention")
+        command.add_argument("--root-dir", type=Path, default=cli_default_root())
         if name in {"serve", "install"}:
             command.add_argument("--profile-file", type=Path)
             command.add_argument("--enable-model", action="store_true", help="Explicitly allow model work for previously approved goals")
@@ -28,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "install":
             command.add_argument("--confirm-install", action="store_true")
     check = commands.add_parser("check", help="Can the user's Claude Code run the secretary? Plain-language report")
-    check.add_argument("--root-dir", type=Path, default=Path.home() / ".attention")
+    check.add_argument("--root-dir", type=Path, default=cli_default_root())
     check.add_argument("--json", action="store_true")
     mcp = commands.add_parser("mcp-stdio")
     mcp.add_argument("--context", type=Path, required=True)
@@ -41,7 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     interactive.add_argument("--print-prompt")
     terminal_hook = commands.add_parser("terminal-hook", help="Internal bounded terminal hook ingress")
     terminal_hook.add_argument("--hook-file", type=Path, required=True)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     if args.command == "terminal-hook":
         from attention.agents.terminal_hook import main as hook_main
         return hook_main(args.hook_file)

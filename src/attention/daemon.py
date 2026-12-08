@@ -22,6 +22,7 @@ from uuid import uuid4
 from attention.agents.claude_code import ClaudeCodeAdapter
 from attention.agents.tool_bridge import HostToolDispatcher
 from attention.api.routes import create_app
+from attention.channel import service_label
 from attention.contracts import ActorContext, RuntimeSettings
 from attention.goals.decisions import DecisionService
 from attention.goals.policy import Policy
@@ -341,7 +342,7 @@ def run(paths, settings, profile=None, enable_model=False):
     return asyncio.run(serve(paths, settings, profile, enable_model=enable_model))
 
 
-LAUNCH_LABEL = "ai.attention.host"
+LAUNCH_LABEL = service_label()  # ai.attention.host, or ai.attention.host.dev in the dev build
 
 
 def launchd_plist(executable: Path, paths, profile_file: Path | None = None, enable_model=False) -> dict:

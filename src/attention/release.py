@@ -12,6 +12,7 @@ import re
 import urllib.request
 
 from attention import __version__, tls
+from attention.channel import CHANNEL
 
 # "owner/name" of the public GitHub repository. Empty until the project is published (see RELEASING.md).
 REPOSITORY = ""
@@ -50,7 +51,7 @@ class UpdateCheck:
 
     def due(self) -> bool:
         last = self._setting("update_check") or {}
-        if not REPOSITORY:
+        if not REPOSITORY or CHANNEL == "dev":  # the dev app is never updated to the stable one
             return False
         try:
             return self.clock.now() - datetime.fromisoformat(last["checked_at"]) >= CHECK_EVERY
