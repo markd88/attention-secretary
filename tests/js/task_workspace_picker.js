@@ -28,5 +28,9 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
   const shown=set.children[0].children[1];shown.events.click();assert.deepEqual(copies,['/chosen']);   // click copies the full path
   assert.equal(change.textContent,'更改');remove.click();await tick();
   assert.deepEqual(calls[1].body,{choice:'none',path:null,expected_revision:2});
-  console.log('project folder row: picker token bound, saves at once, stale picker ignored, remove clears');
+  // A done task's folder is only shown (and still copies): no choosing, changing or removing.
+  const done=node('div');render(done,{id:'two',revision:3,project_dir:'/kept',stage:'completed'},undefined,false);
+  assert.equal(done.children[0].children.at(-1).children.length,0);
+  done.children[0].children[1].events.click();assert.deepEqual(copies,['/chosen','/kept']);
+  console.log('project folder row: picker token bound, saves at once, stale picker ignored, remove clears, done is read-only');
 })().catch(error=>{console.error(error);process.exit(1);});

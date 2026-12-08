@@ -824,7 +824,8 @@
     if(!taskWorkspacePicker || taskWorkspacePicker.token!==token || typeof path!=='string')return;
     const {save}=taskWorkspacePicker; taskWorkspacePicker=null; save(path);
   };
-  function renderTaskWorkspace(root,item,workspace) {
+  // editable: an open task's folder can be chosen, changed or removed; a done one's is only shown.
+  function renderTaskWorkspace(root,item,workspace,editable=true) {
     taskWorkspacePicker=null;  // a picker opened for an earlier view of the task must not save into this one
     const row=node("div","","detail-folder");
     row.append(node("span","","detail-folder-icon"));
@@ -845,14 +846,14 @@
       // Shown short (~/code/shop-app); a click copies the full path.
       const path=node("code","\u200e"+item.project_dir.replace(/^\/Users\/[^/]+(?=\/|$)/,"~")+"\u200e","copyable");  // keep slashes in place when the start is cut
       path.title=item.project_dir; path.addEventListener("click",()=>copyText(item.project_dir)); row.append(path);
-      controls.append(button(t("更改"),choose),button(t("移除"),()=>save(null)));
+      if(editable) controls.append(button(t("更改"),choose),button(t("移除"),()=>save(null)));
     }else if(workspace){
       // No project folder, but the task's session keeps its files (a research document, notes) in its own folder.
       row.append(node("span",t("在 Attention 工作区"),"subtle"));
       const reveal=window.webkit?.messageHandlers?.revealWorkspace;
       if(reveal) controls.append(button(t("在访达中打开"),()=>reveal.postMessage(workspace)));
       else { const path=node("code","\u200e"+workspace.replace(/^\/Users\/[^/]+(?=\/|$)/,"~")+"\u200e","copyable"); path.title=workspace; path.addEventListener("click",()=>copyText(workspace)); row.append(path); }
-      controls.append(button(t("选择文件夹"),choose));
+      if(editable) controls.append(button(t("选择文件夹"),choose));
     }else{
       row.append(node("span",t("还没有项目文件夹"),"subtle"));
       controls.append(button(t("选择文件夹"),choose));
@@ -944,13 +945,15 @@
       }
       await showExecutionTab(opened.terminal);
     },true));
-    actions.append(button(t("在秘书里更新"),async()=>{
+    // A done item is for looking back: no more work on it from here, only 恢复 or 删除 in "⋯".
+    if(open) actions.append(button(t("在秘书里更新"),async()=>{
       $("detail-dialog").close(); openTerminal("secretary");
       // Prefilled, not sent: the user finishes the sentence and presses Return themselves.
       inputs.append("secretary","\x1b[200~"+t("关于「{title}」：",{title: item.title})+"\x1b[201~");
     }));
-    root.append(actions);
-    if(open || item.project_dir) renderTaskWorkspace(root,item,data.execution_entry?.workspace);
+    if(actions.childNodes.length) root.append(actions);
+    const workspace = data.execution_entry?.workspace;
+    if(open || item.project_dir || workspace) renderTaskWorkspace(root,item,workspace,open);
     if(!$("detail-dialog").open) $("detail-dialog").showModal();
   }
 
