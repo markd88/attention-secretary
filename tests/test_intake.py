@@ -74,3 +74,12 @@ def test_an_item_can_only_belong_to_an_existing_line(office):
 def test_the_intake_skill_asks_for_the_line_and_the_deadline():
     skill = (Path(__file__).resolve().parents[1] / "src/attention/resources/plugins/attention/skills/attention-intake/SKILL.md").read_text()
     assert "the line" in skill and "the deadline" in skill and "create_line" in skill
+
+
+def test_asked_to_delete_an_item_the_secretary_points_to_the_remove_menu():
+    """The secretary cannot delete an item; when asked, it tells the user where to remove it and does not cancel it
+    first (a cancelled item leaves the list, so the user could no longer reach Remove)."""
+    rules = (Path(__file__).resolve().parents[1] / "src/attention/resources/secretary.md").read_text()
+    assert "asks you to delete or remove an item" in rules
+    assert "「⋯」" in rules and "「移除」" in rules
+    assert "Do not set it to cancelled first" in rules
