@@ -51,6 +51,21 @@ struct ServiceEndpoint: Decodable {
 
 enum LocalError: Error { case invalidEndpoint, serviceUnavailable, invalidResponse, invalidInstallLocation, invalidLaunchAgent }
 
+/// Which build this is: the stable app, or the dev app its author tries changes in. Fixed when the app is built: only a
+/// dev build's Info.plist carries `AttentionChannel = dev`; anything else is stable. The two never share a background
+/// service or a data folder, so both can be installed and running at once.
+struct AppChannel: Equatable {
+    let isDev: Bool
+    static let stable = AppChannel(isDev: false)
+    static let dev = AppChannel(isDev: true)
+    var serviceLabel: String { isDev ? "ai.attention.host.dev" : "ai.attention.host" }
+    var launchAgentName: String { serviceLabel + ".plist" }
+    func runtimeRoot(home: URL) -> URL { home.appendingPathComponent(isDev ? ".attention-dev" : ".attention") }
+    func launchAgent(home: URL) -> URL { home.appendingPathComponent("Library/LaunchAgents/" + launchAgentName) }
+    static func from(info: [String: Any]?) -> AppChannel { info?["AttentionChannel"] as? String == "dev" ? .dev : .stable }
+    static var current: AppChannel { from(info: Bundle.main.infoDictionary) }
+}
+
 struct BackgroundStopState {
     let stopped: Bool
     let confirmed: Bool
@@ -93,8 +108,8 @@ struct BackgroundStopState {
 struct BackgroundLocalState {
     let hasLaunchAgent: Bool
     let stopState: BackgroundStopState
-    static func load(root: URL, home: URL, uid: UInt32 = getuid()) -> BackgroundLocalState {
-        let plist = home.appendingPathComponent("Library/LaunchAgents/ai.attention.host.plist")
+    static func load(root: URL, home: URL, uid: UInt32 = getuid(), channel: AppChannel = .current) -> BackgroundLocalState {
+        let plist = channel.launchAgent(home: home)
         var info = stat()
         let hasLaunchAgent = lstat(plist.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && info.st_uid == uid
         return BackgroundLocalState(hasLaunchAgent: hasLaunchAgent, stopState: BackgroundStopState.load(root: root, uid: uid))
@@ -103,14 +118,14 @@ struct BackgroundLocalState {
 
 /// Another copy of Attention owns the background service: its LaunchAgent runs that copy's backend. Only a copy in a
 /// stable location (Applications or ~/Applications) other than `bundle` counts; nil when this copy is the one, or unknown.
-func serviceOwnerBundle(bundle: URL, home: URL) -> URL? {
+func serviceOwnerBundle(bundle: URL, home: URL, channel: AppChannel = .current) -> URL? {
     let stable = [URL(fileURLWithPath:"/Applications"), home.appendingPathComponent("Applications")].map { $0.standardizedFileURL }
     let me = bundle.standardizedFileURL
     guard stable.contains(me.deletingLastPathComponent()) else { return nil }
-    let plist = home.appendingPathComponent("Library/LaunchAgents/ai.attention.host.plist")
+    let plist = channel.launchAgent(home: home)
     guard let data = try? Data(contentsOf: plist),
           let body = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-          body["Label"] as? String == "ai.attention.host",
+          body["Label"] as? String == channel.serviceLabel,
           let binary = (body["ProgramArguments"] as? [String])?.first else { return nil }
     let owner = URL(fileURLWithPath: binary).standardizedFileURL   // <app>/Contents/Resources/backend/<name>
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -123,24 +138,24 @@ struct BackgroundStartPlan {
     let executable: URL
     let arguments: [String]
     let fallbackArguments: [String]?
-    static func make(bundle: URL, root: URL, home: URL, uid: UInt32 = getuid()) throws -> BackgroundStartPlan {
+    static func make(bundle: URL, root: URL, home: URL, uid: UInt32 = getuid(), channel: AppChannel = .current) throws -> BackgroundStartPlan {
         let bundle = bundle.standardizedFileURL
         let stable = [URL(fileURLWithPath:"/Applications"),home.appendingPathComponent("Applications")]
         guard bundle == bundle.resolvingSymlinksInPath(), bundle.pathExtension == "app",
-              root.standardizedFileURL == home.appendingPathComponent(".attention").standardizedFileURL else {throw LocalError.invalidEndpoint}
+              root.standardizedFileURL == channel.runtimeRoot(home: home).standardizedFileURL else {throw LocalError.invalidEndpoint}
         guard stable.contains(where: {bundle.deletingLastPathComponent() == $0.standardizedFileURL}) else {throw LocalError.invalidInstallLocation}
         let backend=bundle.appendingPathComponent("Contents/Resources/backend/attention-backend")
         guard FileManager.default.isExecutableFile(atPath:backend.path) else {throw LocalError.serviceUnavailable}
-        let plist=home.appendingPathComponent("Library/LaunchAgents/ai.attention.host.plist")
+        let plist=channel.launchAgent(home: home)
         var info=stat()
         if lstat(plist.path,&info)==0 {
             guard (info.st_mode & S_IFMT)==S_IFREG,info.st_uid==uid,(info.st_mode & 0o077)==0,info.st_size<=16384,
                   let body=try PropertyListSerialization.propertyList(from:Data(contentsOf:plist),format:nil) as? [String:Any],
-                  body["Label"] as? String == "ai.attention.host",
+                  body["Label"] as? String == channel.serviceLabel,
                   let args=body["ProgramArguments"] as? [String],let binary=args.first,
                   URL(fileURLWithPath:binary).standardizedFileURL==backend,
                   let rootIndex=args.firstIndex(of:"--root-dir"),rootIndex+1<args.count,URL(fileURLWithPath:args[rootIndex+1]).standardizedFileURL==root.standardizedFileURL else {throw LocalError.invalidLaunchAgent}
-            return BackgroundStartPlan(executable:URL(fileURLWithPath:"/bin/launchctl"),arguments:["kickstart","gui/\(uid)/ai.attention.host"],fallbackArguments:["bootstrap","gui/\(uid)",plist.path])
+            return BackgroundStartPlan(executable:URL(fileURLWithPath:"/bin/launchctl"),arguments:["kickstart","gui/\(uid)/\(channel.serviceLabel)"],fallbackArguments:["bootstrap","gui/\(uid)",plist.path])
         }
         return BackgroundStartPlan(executable:backend,arguments:["install","--root-dir",root.path,"--confirm-install","--enable-model"],fallbackArguments:nil)
     }
@@ -149,7 +164,9 @@ struct BackgroundStartPlan {
 struct UpdateLaunchPlan {
     let executable:URL
     let arguments:[String]
-    static func make(bundle:URL,root:URL,home:URL,node:URL,version:String) throws -> UpdateLaunchPlan {
+    static func make(bundle:URL,root:URL,home:URL,node:URL,version:String,channel:AppChannel = .current) throws -> UpdateLaunchPlan {
+        // The dev app is never updated: `attention update` would replace it with the stable release.
+        guard !channel.isDev else {throw LocalError.invalidEndpoint}
         let stable=[URL(fileURLWithPath:"/Applications"),home.appendingPathComponent("Applications")]
         let bundle=bundle.standardizedFileURL
         guard bundle == bundle.resolvingSymlinksInPath(), bundle.pathExtension == "app",
@@ -167,12 +184,12 @@ struct AppSettings {
     let root: URL
     let snapshotPath: URL?
     let quitAfterSnapshot: Bool
-    init(arguments: [String] = CommandLine.arguments) {
+    init(arguments: [String] = CommandLine.arguments, channel: AppChannel = .current) {
         func value(_ name: String) -> String? {
             guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
             return arguments[index + 1]
         }
-        root = URL(fileURLWithPath: value("--runtime-root") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".attention").path)
+        root = URL(fileURLWithPath: value("--runtime-root") ?? channel.runtimeRoot(home: FileManager.default.homeDirectoryForCurrentUser).path)
         snapshotPath = value("--snapshot").map { URL(fileURLWithPath: $0) }
         quitAfterSnapshot = arguments.contains("--quit-after-snapshot")
     }

@@ -167,3 +167,103 @@ def test_build_entry_points_do_not_install_launch_agent(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "--output" in result.stdout
     assert list(tmp_path.iterdir()) == []
+
+
+def _compile_settings_probe(tmp_path, name, body):
+    main = tmp_path / f"{name}-src" / "main.swift"   # only main.swift may hold top-level code
+    main.parent.mkdir()
+    main.write_text("import Foundation\n" + body)
+    binary = tmp_path / name
+    result = subprocess.run(["/usr/bin/xcrun", "swiftc", str(ROOT / "native/Settings.swift"), str(main), "-o", str(binary)],
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    return binary
+
+
+def _fake_app(home, name):
+    bundle = home / "Applications" / name
+    backend = bundle / "Contents/Resources/backend/attention-backend"
+    backend.parent.mkdir(parents=True)
+    backend.write_text("#!/bin/sh\n")
+    backend.chmod(0o700)
+    return bundle, backend
+
+
+def test_native_channel_from_info(tmp_path):
+    binary = _compile_settings_probe(tmp_path, "channel-info", '''
+print(AppChannel.from(info: nil).serviceLabel)
+print(AppChannel.from(info: ["AttentionChannel": "dev"]).serviceLabel)
+print(AppChannel.from(info: ["AttentionChannel": "beta"]).serviceLabel)
+print(AppChannel.dev.runtimeRoot(home: URL(fileURLWithPath: "/h")).path)
+print(AppChannel.stable.runtimeRoot(home: URL(fileURLWithPath: "/h")).path)
+''')
+    out = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5).stdout.split()
+    assert out == ["ai.attention.host", "ai.attention.host.dev", "ai.attention.host", "/h/.attention-dev", "/h/.attention"]
+
+
+def test_native_dev_start_plan_uses_dev_label_and_root(tmp_path):
+    import plistlib
+    home = tmp_path / "home"
+    bundle, backend = _fake_app(home, "Attention Dev.app")
+    binary = _compile_settings_probe(tmp_path, "dev-start", '''
+do {
+    let plan = try BackgroundStartPlan.make(bundle: URL(fileURLWithPath: CommandLine.arguments[1]), root: URL(fileURLWithPath: CommandLine.arguments[2]),
+                                            home: URL(fileURLWithPath: CommandLine.arguments[3]), channel: .dev)
+    print(plan.arguments.joined(separator: "|"))
+} catch { exit(2) }
+''')
+    probe = lambda root: subprocess.run([str(binary), str(bundle), str(root), str(home)], capture_output=True, text=True, timeout=5)
+    first = probe(home / ".attention-dev")
+    assert first.stdout.startswith("install|--root-dir") and ".attention-dev" in first.stdout
+    assert probe(home / ".attention").returncode == 2
+    plist = home / "Library/LaunchAgents/ai.attention.host.dev.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(plistlib.dumps({"Label": "ai.attention.host.dev",
+                                      "ProgramArguments": [str(backend), "serve", "--root-dir", str(home / ".attention-dev")]}))
+    plist.chmod(0o600)
+    again = probe(home / ".attention-dev")
+    assert again.stdout.startswith("kickstart|") and again.stdout.rstrip().endswith("/ai.attention.host.dev")
+
+
+def test_native_service_owner_ignores_other_channel(tmp_path):
+    import plistlib
+    home = tmp_path / "home"
+    stable, stable_backend = _fake_app(home, "Attention.app")
+    dev, _ = _fake_app(home, "Attention Dev.app")
+    copy, _ = _fake_app(home, "Attention 2.app")
+    plist = home / "Library/LaunchAgents/ai.attention.host.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(plistlib.dumps({"Label": "ai.attention.host",
+                                      "ProgramArguments": [str(stable_backend), "serve", "--root-dir", str(home / ".attention")]}))
+    plist.chmod(0o600)
+    binary = _compile_settings_probe(tmp_path, "owner", '''
+let channel: AppChannel = CommandLine.arguments[3] == "dev" ? .dev : .stable
+let owner = serviceOwnerBundle(bundle: URL(fileURLWithPath: CommandLine.arguments[1]), home: URL(fileURLWithPath: CommandLine.arguments[2]), channel: channel)
+print(owner?.path ?? "nil")
+''')
+    probe = lambda bundle, channel: subprocess.run([str(binary), str(bundle), str(home), channel], capture_output=True, text=True, timeout=5).stdout.strip()
+    assert probe(dev, "dev") == "nil"
+    assert probe(copy, "stable").endswith("/Attention.app")
+
+
+def test_native_update_plan_refuses_dev_channel(tmp_path):
+    home = tmp_path / "home"
+    bundle = home / "Applications/Attention Dev.app"
+    script = bundle / "Contents/Resources/updater/bin/attention.js"
+    script.parent.mkdir(parents=True)
+    script.write_text("// fixture")
+    node = tmp_path / "node"
+    node.write_text("#!/bin/sh\n")
+    node.chmod(0o700)
+    binary = _compile_settings_probe(tmp_path, "dev-update", '''
+let channel: AppChannel = CommandLine.arguments[5] == "dev" ? .dev : .stable
+do {
+    let plan = try UpdateLaunchPlan.make(bundle: URL(fileURLWithPath: CommandLine.arguments[1]), root: URL(fileURLWithPath: CommandLine.arguments[2]),
+                                         home: URL(fileURLWithPath: CommandLine.arguments[3]), node: URL(fileURLWithPath: CommandLine.arguments[4]),
+                                         version: "0.2.0", channel: channel)
+    print(plan.arguments.joined(separator: "|"))
+} catch { exit(2) }
+''')
+    probe = lambda root, channel: subprocess.run([str(binary), str(bundle), str(root), str(home), str(node), channel], capture_output=True, text=True, timeout=5)
+    assert probe(home / ".attention-dev", "dev").returncode == 2
+    assert probe(home / ".attention", "stable").returncode == 0   # the same bundle path on stable still plans an update
