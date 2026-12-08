@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from attention.api.auth import LocalAuth
 from attention.api.views import ViewService
+from attention.business import deletion
 from attention.contracts import RuntimeSettings
 from attention.delivery import DeliveryService
 
@@ -232,9 +233,13 @@ def create_app(host, paths, settings) -> FastAPI:
     async def decide(decision_id: str, body: DecisionAnswer, request: Request):
         actor = auth.require_user(request, write=True)
         try:
-            event = host.decisions.resolve(decision_id, body.answer, actor, body.payload_hash)
+            with host.store.transaction():
+                event = host.decisions.resolve(decision_id, body.answer, actor, body.payload_hash)
+                deleted = deletion.confirm_requested_delete(host, decision_id, body.answer, actor)
         except ValueError as error:
             raise HTTPException(409, "Decision changed or was already resolved differently") from error
+        if deleted:
+            await host.stop_item_executions(deleted, actor)
         return {"event_id": event.event_id, "status": "queued"}
 
     @app.post("/v1/settings")

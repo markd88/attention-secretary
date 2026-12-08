@@ -261,6 +261,8 @@ async def serve(paths, settings, profile=None, *, host=None, enable_model=False)
     if host is None:
         from attention.agents.user_claude import UserClaude
         host = build_host(paths, settings, profile, user_claude=UserClaude())
+    from attention.business.deletion import delete_closed_leftovers
+    delete_closed_leftovers(host)  # once: items cancelled or removed before items could be deleted for good
     app = create_app(host, paths, host.supervisor.quota.settings)
     boot_id = str(uuid4())
     app.state.boot_id = boot_id

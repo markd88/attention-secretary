@@ -19,7 +19,7 @@ class ItemFields(BaseModel):
     kind: str = Field(default="idea", pattern=r"^(idea|task|project|information)$")
     stage: str = Field(
         default="exploring",
-        pattern=r"^(exploring|planned|in_progress|waiting|result_ready|completed|cancelled)$",
+        pattern=r"^(exploring|planned|in_progress|waiting|result_ready|completed)$",
     )
     summary: str = Field(default="", max_length=40000)
     next_action: str = Field(default="", max_length=8000)
@@ -42,6 +42,12 @@ def validate_project_dir(value):
     if path == Path.home() or path == Path("/"):
         raise ValueError("Pick the project's own folder, not the home or root folder")
     return str(path)
+
+
+def deleted_body(ident: str) -> dict:
+    """What is left of a deleted item: its id and nothing the user wrote. Closed, so nothing picks it up again."""
+    defaults = {name: field.default for name, field in ItemFields.model_fields.items() if not field.is_required()}
+    return {**defaults, "id": ident, "title": "", "stage": "cancelled", "deleted": True}
 
 
 DEADLINE_KEYS = {"kind", "on", "event_id", "offset", "unit", "strength", "rule"}
@@ -232,8 +238,8 @@ class Ledger:
             raise ValueError("Invalid item snapshot")
         escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         condition = "collection='items' AND archived=0"
-        if open_only:   # the window's list: done or cancelled work is off it
-            condition += " AND json_extract(body_json,'$.stage') NOT IN ('completed','cancelled')"
+        if open_only:   # the window's list: done work moves to the 已完成 page
+            condition += " AND json_extract(body_json,'$.stage')!='completed'"
         args = []
         if query:
             condition += " AND body_json LIKE ? ESCAPE '\\'"
@@ -256,6 +262,24 @@ class Ledger:
             return {"items": [self.item(row["id"]) for row in rows], "total": total,
                     "offset": offset, "snapshot": current}
 
+    def list_done(self, limit: int = 200, offset: int = 0) -> dict:
+        """Done items, most recently done first; items done before this was recorded count from their last change."""
+        if not 1 <= limit <= 200 or offset < 0:
+            raise ValueError("Invalid item page")
+        condition = "collection='items' AND archived=0 AND json_extract(body_json,'$.stage')='completed'"
+        with self.store.transaction() as connection:
+            total = connection.execute("SELECT COUNT(*) FROM business_records WHERE " + condition).fetchone()[0]
+            rows = connection.execute(
+                "SELECT id,updated_at FROM business_records WHERE " + condition
+                + " ORDER BY COALESCE(json_extract(body_json,'$.completed_at'),updated_at) DESC,id LIMIT ? OFFSET ?",
+                (limit, offset)).fetchall()
+        items = []
+        for row in rows:
+            item = self.item(row["id"])
+            item.setdefault("completed_at", row["updated_at"])
+            items.append(item)
+        return {"items": items, "total": total, "offset": offset}
+
     def create_item(self, fields: dict, actor: ActorContext, source_refs: list[str], user_approved: bool = False) -> dict:
         """user_approved: the user approved this exact draft (the secretary cites their message), so a deadline they
         stated may be recorded as hard or soft, not only as the secretary's inference."""
@@ -277,10 +301,16 @@ class Ledger:
         identity = {"sources": sorted(set(source_refs)), "title": body["title"].strip().casefold(),
                     "kind": body["kind"], "project_id": body["project_id"]}
         ident = "item-" + hashlib.sha256(encode(identity).encode()).hexdigest()[:32]
-        body["id"] = ident
+        if body["stage"] == "completed":
+            body.update(completed_at=self.store.clock.now().isoformat(), stage_before_done="planned")
         with self.store.transaction() as connection:
-            if connection.execute("SELECT 1 FROM business_records WHERE id=?", (ident,)).fetchone():
+            existing = connection.execute("SELECT archived FROM business_records WHERE id=?", (ident,)).fetchone()
+            if existing and existing["archived"]:
+                # The same request made an item that was since deleted: asking again makes a new one.
+                ident = "item-" + uuid4().hex
+            elif existing:
                 return self.item(ident)
+            body["id"] = ident
             self._write(connection, ident, "items", body, actor, source_refs, kind="created")
         return self.item(ident)
 
@@ -318,6 +348,8 @@ class Ledger:
                     raise PermissionError("A deadline the user confirmed cannot be changed by the secretary")
         with self.store.transaction() as connection:
             current = self.item(ident)
+            if current["archived"]:
+                raise ValueError("This item was deleted")
             parsed = ItemFields.model_validate({
                 key: fields.get(key, current.get(key, spec.default))
                 for key, spec in ItemFields.model_fields.items()
@@ -328,23 +360,43 @@ class Ledger:
                 self.require_line(parsed["project_id"])
             body = self.record(ident)["data"]
             body.update(parsed)
+            self._note_done(body, current["stage"])
             if "project_dir" in fields:
                 body["workspace_choice"]="existing" if fields["project_dir"] else "undecided"
             self._write(connection, ident, "items", body, actor, source_refs, expected_revision)
         return self.item(ident)
 
-    def archive_item(self, ident, expected_revision, actor, source_refs):
-        """Hide a deleted task while retaining its record and history for audit."""
+    def _note_done(self, body, previous_stage):
+        """Done items carry when they were done (the 已完成 page groups by it) and the stage to restore them to."""
+        if body["stage"] != "completed":
+            body.pop("completed_at", None)
+            body.pop("stage_before_done", None)
+        elif previous_stage != "completed":
+            body["completed_at"] = self.store.clock.now().isoformat()
+            body["stage_before_done"] = previous_stage
+
+    def restore_item(self, ident, expected_revision, actor, source_refs):
+        """Put a done item back on the list in the stage it had before it was done."""
+        item = self.item(ident)
+        if item["stage"] != "completed":
+            raise ValueError("Only a done item can be restored")
+        return self.update_item(ident, {"stage": item.get("stage_before_done") or "planned"}, expected_revision,
+                                actor, source_refs)
+
+    def delete_item(self, ident, expected_revision, actor):
+        """Erase an item for good: its content and every earlier version. Only the user deletes.
+
+        An empty record stays under the id, because the task's own executions still point at it; nothing shows it."""
         if actor.kind != "user":
-            raise PermissionError("Only the user can delete a task")
-        self._sources(source_refs)
+            raise PermissionError("Only the user can delete an item")
         if type(expected_revision) is not int:
             raise ValueError("Expected revision must be an integer")
         with self.store.transaction() as connection:
             current = self.item(ident)
-            record = self.record(ident)
-            self._write(connection, ident, "items", record["data"], actor, source_refs,
-                        expected_revision, kind="archived")
+            if current.get("deleted"):
+                return {"deleted": ident}
+            connection.execute("DELETE FROM business_events WHERE record_id=?", (ident,))
+            self._write(connection, ident, "items", deleted_body(ident), actor, [], expected_revision, kind="deleted")
             connection.execute("UPDATE business_records SET archived=1 WHERE id=?", (ident,))
             connection.execute("DELETE FROM business_search WHERE id=?", (ident,))
         return {"deleted": ident}

@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from attention.business import deletion
 from attention.goals.executions import CAPABILITIES, ProgressReport
 from attention.runtime.inbox import Inbox
 from attention.followups import FollowUpInput
@@ -169,6 +170,15 @@ def mount_secretary_api(app, host, auth):
         except ValueError as error:
             raise HTTPException(409 if "snapshot changed" in str(error) else 422, str(error)) from error
 
+    @app.get("/v1/items/done")
+    async def done_items(request: Request, limit: int = 200, offset: int = 0):
+        """The 已完成 page: done items, most recently done first."""
+        auth.require_user(request)
+        try:
+            return host.ledger.list_done(limit, offset)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
     def item_results(item_id: str, execution_ids: list[str]) -> list[dict]:
         """Results belong to their task: whatever its executions saved, plus drafts that cite the task as a source."""
         marks = ", ".join("?" for _ in execution_ids) or "NULL"
@@ -236,7 +246,7 @@ def mount_secretary_api(app, host, auth):
                     actor, item_id,
                 )
                 item = host.ledger.update_item(item_id, body.fields, body.expected_revision, actor, [source])
-            if item["stage"] in {"cancelled", "completed"} or item.get("capture_only"):
+            if item["stage"] == "completed" or item.get("capture_only"):
                 await host.stop_item_executions(item_id, actor)
             return item
         except (ValueError, PermissionError) as error:
@@ -413,20 +423,21 @@ def mount_secretary_api(app, host, auth):
     async def delete_item(item_id: str, body: ItemDeletion, request: Request):
         actor = auth.require_user(request, write=True)
         try:
-            with host.store.transaction() as connection:
-                source = Inbox(host.store).receive_user_message(
-                    "Explicit item deletion: " + json.dumps({"item_id": item_id}, ensure_ascii=False), actor, item_id,
-                )
-                # Kept as the deletion's source, not delivered: deleting doesn't wake the secretary. The item simply
-                # leaves its list, and the home page stops showing it on today's list.
-                connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
-                                   (host.clock.now().isoformat(), source))
-                result = host.ledger.archive_item(item_id, body.expected_revision, actor, [source])
-                connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?) "
-                                   "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
-                                   ("pending_item_stop:" + item_id, json.dumps({"item_id": item_id})))
+            result = deletion.delete_item(host, item_id, body.expected_revision, actor)
             await host.stop_item_executions(item_id, actor)
             return result
+        except (ValueError, PermissionError) as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.post("/v1/items/{item_id}/restore")
+    async def restore_item(item_id: str, body: ItemDeletion, request: Request):
+        """Put a done item back on the list (the 已完成 page's 恢复)."""
+        actor = auth.require_user(request, write=True)
+        try:
+            with host.store.transaction():
+                source = Inbox(host.store).receive_user_message(
+                    "Explicit item restore: " + json.dumps({"item_id": item_id}), actor, item_id)
+                return host.ledger.restore_item(item_id, body.expected_revision, actor, [source])
         except (ValueError, PermissionError) as error:
             raise HTTPException(409, str(error)) from error
 

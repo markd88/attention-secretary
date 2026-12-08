@@ -76,13 +76,13 @@ def test_the_intake_skill_asks_for_the_line_and_the_deadline():
     assert "the line" in skill and "the deadline" in skill and "create_line" in skill
 
 
-def test_asked_to_delete_an_item_the_secretary_points_to_the_remove_menu():
-    """The secretary cannot delete an item; when asked, it tells the user where to remove it and does not cancel it
-    first (a cancelled item leaves the list, so the user could no longer reach Remove)."""
+def test_asked_to_delete_an_item_the_secretary_puts_up_a_confirmation_card():
+    """Decided 2026-12-08: items end as done or deleted for good. The secretary cannot delete; on the user's word it
+    puts up a confirmation card, and only the user's click deletes."""
     rules = (Path(__file__).resolve().parents[1] / "src/attention/resources/secretary.md").read_text()
-    assert "asks you to delete or remove an item" in rules
-    assert "「⋯」" in rules and "「移除」" in rules
-    assert "Do not set it to cancelled first" in rules
+    assert "request_delete_item" in rules and "「彻底删除」" in rules
+    assert "Do not offer to delete on your own initiative" in rules
+    assert "cancelled" not in rules
 
 
 def test_the_secretary_ends_with_one_open_next_step_question_not_yes_no_proposals():

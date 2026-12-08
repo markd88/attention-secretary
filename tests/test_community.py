@@ -18,7 +18,7 @@ def test_feedback_stays_in_about_without_duplicate_sidebar_entry():
     page = (ROOT / "src/attention/resources/web/secretary.html").read_text()
     navigation = page.split("<nav ", 1)[1].split("</nav>", 1)[0]
     assert re.findall(r'data-page="([^"]+)"', navigation) == [
-        "today", "terminal", "work", "settings", "about",
+        "today", "terminal", "work", "done", "settings", "about",
     ]
     about = page.split('<section id="about"', 1)[1].split('<section id="terminal"', 1)[0]
     assert 'id="community-link"' in about

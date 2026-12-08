@@ -29,8 +29,8 @@ from attention.runtime.timers import TimerService
 
 SECRETARY_ACTIONS = {
     "get_overview", "get_goal", "save_checkpoint", "request_decision", "save_artifact",
-    "list_items", "get_item", "create_item", "update_item", "create_line", "search_knowledge", "save_knowledge",
-    "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
+    "list_items", "get_item", "create_item", "update_item", "request_delete_item", "create_line",
+    "search_knowledge", "save_knowledge", "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
     "create_execution", "continue_execution", "close_execution", "link_session", "get_execution", "list_executions",
     "move_task_to_tool",
     "publish_home",
@@ -473,6 +473,7 @@ class SecretaryCoordinator:
             "read_artifact": self._read_artifact,
             "list_items": self._list_items, "get_item": self._get_item,
             "create_item": self._create_item, "update_item": self._update_item, "create_line": self._create_line,
+            "request_delete_item": self._request_delete_item,
             "search_knowledge": self._search_knowledge, "save_knowledge": self._save_knowledge,
             "search_public": self._search_public, "fetch_public": self._fetch_public,
             "create_execution": self._create_execution, "continue_execution": self._continue_execution,
@@ -568,6 +569,12 @@ class SecretaryCoordinator:
         self._kit().remove(kind, id, self.task_tool())
         self._restart_secretary_later()
         return {"removed": id, "effective": "after this turn"}
+
+    def _request_delete_item(self, context, item_id: str, source_refs: list[str]):
+        """The user asked to delete an item: put a confirmation card in front of them (cite their message). You cannot
+        delete; the item is deleted for good only if they confirm on the card."""
+        from attention.business.deletion import request_delete
+        return request_delete(self, item_id, source_refs)
 
     def _restart_secretary_later(self):
         """Skills and MCP servers load when Claude starts: restart the secretary (same session) once it is idle."""

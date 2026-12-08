@@ -38,7 +38,7 @@
     if(selectedPage === "settings") loadKit();
     renderCommunity();
   }
-  const stages = localized({exploring:"探索中",planned:"待推进",in_progress:"推进中",waiting:"等待中",result_ready:"结果就绪",completed:"已完成",accepted:"已接受",cancelled:"已取消",registered:"已登记",running:"执行中",idle:"本轮已结束",blocked:"有阻塞",waiting_user:"等待决策",stopped:"已停止跟进"});
+  const stages = localized({exploring:"探索中",planned:"待推进",in_progress:"推进中",waiting:"等待中",result_ready:"结果就绪",completed:"已完成",accepted:"已接受",registered:"已登记",running:"执行中",idle:"本轮已结束",blocked:"有阻塞",waiting_user:"等待决策",stopped:"已停止跟进"});
   const kinds = localized({idea:"想法",task:"事项",project:"项目",information:"信息"});
   const offlineReasons = localized({unconfigured:"未配置模型",disabled:"模型未启用",network:"网络不可用",model:"模型不可用"});
   const node = (tag, value, cls) => { const el = document.createElement(tag); if(value !== undefined) el.textContent = String(value); if(cls) el.className = cls; return el; };
@@ -79,13 +79,14 @@
   }
   const json = async (path, body) => (await api(path,body)).json();
   function showPage(name) {
-    if(!["today","terminal","work","settings","about"].includes(name)) name = "today";
+    if(!["today","terminal","work","done","settings","about"].includes(name)) name = "today";
     selectedPage = name;
     document.querySelectorAll(".page").forEach(el => el.hidden = el.id !== name);
     document.querySelectorAll("[data-page]").forEach(el => {
       if(el.dataset.page === name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");
     });
     if(name === "about" && capability) loadCommunity();
+    if(name === "done" && capability) loadDone().catch(error => announce(error.message));
     window.scrollTo({top:0,behavior:"instant"});
     // Open the terminal right away instead of waiting for the next 5-second refresh; keep an open one alive.
     if(name === "terminal" && capability) {
@@ -323,14 +324,24 @@
         root.append(card); return;
       }
       const card = node("form","","decision"), proposal = decision.proposal || {};
+      // The secretary can't delete: it asks, and only this card's 彻底删除 deletes.
+      const deleting = proposal.kind === "delete_item";
+      if(deleting) { card.classList.add("decision-delete"); card.append(node("span",t("秘书请你确认"),"decision-ask")); }
       // Which task this is about, when it is about one; a click opens it.
       const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
-      const task = decision.item_id && known.find(item => item.id === decision.item_id);
+      const task = !deleting && decision.item_id && known.find(item => item.id === decision.item_id);
       if(task) { const link = button(task.title,() => openItem(task.id)); link.classList.add("decision-task"); card.append(link); }
-      card.append(node("h3",decision.question));
+      card.append(node("h3",deleting ? t("彻底删除「{title}」？",{title: proposal.title}) : decision.question));
       if(proposal.recommendation) card.append(node("p",proposal.recommendation));
       const send = async answer => { await json(`/v1/decisions/${encodeURIComponent(decision.decision_id)}/resolve`,{answer,payload_hash:decision.payload_hash}); await refresh(); };
-      if(proposal.kind === "goal_activation") {
+      if(deleting) {
+        card.append(node("p",t("删除后找不回来。项目文件夹里的文件会保留。")));
+        const remove = button(t("彻底删除"),async () => { await send({approved:true}); await afterItemsChanged(); },true);
+        remove.classList.add("danger-solid");
+        const actions = node("div","","decision-actions");
+        actions.append(button(t("保留"),() => send({approved:false}),true),remove);
+        card.append(actions);
+      } else if(proposal.kind === "goal_activation") {
         const details = document.createElement("details"); details.append(node("summary",t("查看具体内容")),node("pre",JSON.stringify(proposal,null,2))); card.append(details);
         card.append(button(t("确认这项操作"),() => send({approved:true}),true),button(t("暂不执行"),() => send({approved:false}),true));
       } else if(proposal.reason === "terminal_delivery_uncertain") {
@@ -349,12 +360,12 @@
       root.append(card);
     });
   }
-  const CLOSED = ["completed","cancelled"];
+  const CLOSED = ["completed"];
   // Display only four states; the secretary keeps the finer stages internally.
   const DISPLAY = {exploring:"todo",planned:"todo",in_progress:"doing",waiting:"others",result_ready:"you"};
   const DISPLAY_LABEL = localized({todo:"未开始",doing:"进行中",others:"等别人",you:"等你"});
   const displayLabel = stage => DISPLAY_LABEL[DISPLAY[stage]] || "";
-  const STAGE_ORDER = ["result_ready","in_progress","waiting","planned","exploring","completed","cancelled"];
+  const STAGE_ORDER = ["result_ready","in_progress","waiting","planned","exploring","completed"];
   const short = value => new Date(value + "T00:00:00").toLocaleDateString(locale(),{month:"numeric",day:"numeric"});
   function openableExecution(entry) {
     if(!entry || entry.state!=="single" || !Array.isArray(entry.entries)) return null;
@@ -411,7 +422,7 @@
     return row;
   }
   function renderItems(root, values) {
-    const visible = values;  // open work only (open_only): done or cancelled items are off the list
+    const visible = values;  // open work only (open_only): done items are on the 已完成 page
     if(!visible.length) { empty(root,t("还没有匹配的事项。")); return; }
     const streams = new Map((office.workstreams || []).map(value => [value.id,value]));
     const groups = new Map();
@@ -680,12 +691,97 @@
       fresh = true;
       if(status.service.language && status.service.language !== lang) applyLanguage(status.service.language);  // changed elsewhere
       render();
+      // The secretary may have marked something done meanwhile; a failed load here isn't the service being offline.
+      if(selectedPage === "done") loadDone().catch(error => announce(error.message));
       refreshTerminals();
       renderServiceNotice();
     } catch(error) {
       fresh = false; $("service-state").textContent = t("秘书离线 · 显示上次记录"); $("service-state").dataset.state = "offline";
       document.querySelectorAll("[data-write]").forEach(el => el.disabled = true); announce(error.message);
     } finally { refreshing = false; }
+  }
+  // ---- Done items: the 已完成 page, grouped by the day they were done ------------------------------------------
+  const DONE_GROUPS = localized({today:"今天", yesterday:"昨天", week:"本周更早", earlier:"更早"});
+  const startOfDay = value => { const day = new Date(value); day.setHours(0,0,0,0); return day; };
+  function startOfWeek(now) { const monday = startOfDay(now); monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7); return monday; }
+  function doneGroup(when, now) {
+    const days = Math.round((startOfDay(now) - startOfDay(when)) / 86400000);
+    if(days <= 0) return "today";
+    if(days === 1) return "yesterday";
+    return when >= startOfWeek(now) ? "week" : "earlier";
+  }
+  async function loadDone() {
+    const data = await json("/v1/items/done?limit=200");
+    renderDone(data.items, new Date());
+  }
+  function renderDone(items, now) {
+    const groups = new Map(Object.keys(DONE_GROUPS).map(key => [key, []]));
+    items.forEach(item => groups.get(doneGroup(new Date(item.completed_at), now)).push(item));
+    const thisWeek = items.filter(item => new Date(item.completed_at) >= startOfWeek(now)).length;
+    $("done-summary").textContent = thisWeek ? t("本周做完 {n} 件",{n: thisWeek}) : "";
+    const root = $("done-list"); root.replaceChildren();
+    if(!items.length) { empty(root,t("做完的事会出现在这里。")); return; }
+    groups.forEach((values, key) => {
+      if(!values.length) return;
+      // Older days fold away so the page doesn't grow without end.
+      const group = node(key === "earlier" ? "details" : "section","","done-group");
+      group.append(node(key === "earlier" ? "summary" : "h2",t("{label} · {n} 件",{label: DONE_GROUPS[key], n: values.length})));
+      values.forEach(item => group.append(doneRow(item, key)));
+      root.append(group);
+    });
+  }
+  function doneRow(item, group) {
+    const row = node("div","","done-row"), title = node("button","","done-title"); title.type = "button";
+    title.append(node("span","✓","done-mark"),node("span",item.title));
+    title.addEventListener("click",() => openItem(item.id));
+    const when = new Date(item.completed_at);
+    const time = group === "today" || group === "yesterday"
+      ? when.toLocaleTimeString(locale(),{hour:"2-digit",minute:"2-digit"})
+      : when.toLocaleDateString(locale(),{month:"numeric",day:"numeric"});
+    row.append(title,node("span",time,"done-time"),moreMenu([[t("恢复"),() => restoreItem(item)],[t("删除"),() => deleteItem(item),"danger"]]));
+    return row;
+  }
+  // A "⋯" button with a short menu: [label, action, class] entries.
+  function moreMenu(entries) {
+    const more = node("details","","detail-more"), toggle = node("summary","⋯"), menu = node("div","","detail-menu");
+    toggle.setAttribute("aria-label",t("更多"));
+    entries.forEach(([label, action, cls]) => {
+      const entry = button(label,async () => { more.open = false; await action(); });
+      if(cls) entry.classList.add(cls);
+      menu.append(entry);
+    });
+    more.append(toggle,menu);
+    return more;
+  }
+  async function afterItemsChanged() {
+    signatures.delete("item-list"); await refresh();
+    if(selectedPage === "done") await loadDone();
+  }
+  async function restoreItem(item) {
+    await json(`/v1/items/${encodeURIComponent(item.id)}/restore`,{expected_revision:item.revision});
+    await afterItemsChanged();
+  }
+  // Deleting can't be undone, so it always asks first, in the same words wherever it starts.
+  function confirmDelete(title) {
+    const dialog = $("confirm-dialog");
+    $("confirm-title").textContent = t("彻底删除「{title}」？",{title});
+    $("confirm-text").textContent = t("删除后找不回来。项目文件夹里的文件会保留。");
+    const keep = node("button",t("保留")), remove = node("button",t("彻底删除"),"danger-solid");
+    keep.type = remove.type = "button";
+    keep.addEventListener("click",() => dialog.close("keep"));
+    remove.addEventListener("click",() => dialog.close("delete"));
+    $("confirm-actions").replaceChildren(keep,remove);
+    dialog.returnValue = "";
+    return new Promise(resolve => {
+      dialog.addEventListener("close",() => resolve(dialog.returnValue === "delete"),{once:true});
+      dialog.showModal(); keep.focus();
+    });
+  }
+  async function deleteItem(item) {
+    if(!await confirmDelete(item.title)) return;
+    await json(`/v1/items/${encodeURIComponent(item.id)}/delete`,{expected_revision:item.revision});
+    if($("detail-dialog").open) $("detail-dialog").close();
+    await afterItemsChanged();
   }
   // A task's project folder: one line in its details. Choosing (Finder can make a new folder) or removing saves at once.
   let taskWorkspacePicker=null;
@@ -755,7 +851,7 @@
       window.webkit?.messageHandlers?.itemCompleted?.postMessage(ident);
       await openItem(ident); await refresh();
       // It leaves the list; say where it went so it doesn't look lost.
-      const said = t("已完成，不再显示在列表里。秘书仍然记得这件事，需要时问它就行。");
+      const said = t("已完成，移到「已完成」里了。");
       announce(said); setTimeout(() => { if($("notice").textContent === said) announce(""); }, 6000);
     }));
     // Move the task's session to the other tool, with its progress (shown once it has a session).
@@ -765,12 +861,8 @@
       const moved = await json(`/v1/items/${encodeURIComponent(ident)}/tool`,{tool:other});
       await showExecutionTab(moved.terminal);
     }));
-    // Not erased: the record stays on this Mac, but the item leaves the lists and the secretary stops tracking it.
-    const remove = button(t("移除"),async () => {
-      if(!window.confirm(t("移除“{title}”？它会从列表里拿掉，秘书也不再跟进，正在进行的执行会停下。记录仍保留在你电脑上。",{title: item.title}))) return;
-      await json(`/v1/items/${encodeURIComponent(ident)}/delete`,{expected_revision:item.revision});
-      $("detail-dialog").close(); signatures.delete("item-list"); await refresh();
-    });
+    if(!open) menu.append(button(t("恢复"),async () => { await restoreItem(item); await openItem(ident); }));
+    const remove = button(t("删除"),() => deleteItem(item));
     remove.classList.add("danger"); menu.append(remove);
     if(data.task_session?.tool === "codex") meta.append(node("span","Codex","tag tool-tag"));
     meta.append(more); root.append(meta);

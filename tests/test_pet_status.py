@@ -94,20 +94,20 @@ def test_status_counts_results_waiting_and_items_accepted(case):
     host.store.close()
 
 
-def test_window_refresh_keeps_done_and_cancelled_items_off_the_all_items_list(case):
+def test_window_refresh_keeps_done_items_off_the_all_items_list(case):
     """The window refreshes from /v1/secretary; that refresh must not put finished work back on the list."""
     host=build_host(case.paths,RuntimeSettings())
     app=create_app(host,case.paths,RuntimeSettings());app.state.auth.bind_origin("http://127.0.0.1:8765")
     client=TestClient(app,base_url="http://127.0.0.1:8765")
     headers={"Authorization":"Bearer "+app.state.auth.ui_token}
     user=ActorContext(kind="user",actor_id="ui")
-    ref=Inbox(host.store).receive_user_message("three things",user)
-    for title,stage in [("open","planned"),("done","completed"),("dropped","cancelled")]:
+    ref=Inbox(host.store).receive_user_message("two things",user)
+    for title,stage in [("open","planned"),("done","completed")]:
         host.ledger.create_item({"title":title,"stage":stage},user,[ref])
     view=client.get("/v1/secretary",headers=headers).json()
     assert [x["title"] for x in view["open_items"]["items"]]==["open"]
     assert view["open_items"]["total"]==1
-    assert {x["title"] for x in view["items"]["items"]}=={"open","done","dropped"}  # lookups still see everything
+    assert {x["title"] for x in view["items"]["items"]}=={"open","done"}  # lookups still see everything
     host.store.close()
 
 

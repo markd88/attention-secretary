@@ -76,6 +76,8 @@ EN = {
     "（{error}）": " ({error})",
     "无法运行登录终端": "couldn't run your login shell",
     "登录终端没有返回环境信息": "your login shell returned no environment",
+    # questions the secretary puts to the user
+    "彻底删除「{title}」？": "Delete “{title}” for good?",
     # terminal lines (what the user sees for Host messages)
     "{time} 例行检查": "{time} Routine check",
     "推进：": "Working on: ",
