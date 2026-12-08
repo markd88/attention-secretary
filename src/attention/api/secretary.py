@@ -139,6 +139,8 @@ def mount_secretary_api(app, host, auth):
             "secretary_busy": host.secretary_busy() if hasattr(host, "secretary_busy") else False,
             "home_updated_at": row["updated_at"] if row else None,
             "items": items_with_entries(host.ledger.list_items(limit=200)),
+            # The All items list shows open work only; done or cancelled items stay off it on every refresh.
+            "open_items": items_with_entries(host.ledger.list_items(limit=200, open_only=True)),
             **host.ledger.structure(),
             "executions": host.executions.list(limit=100),
             "execution_page": host.executions.page(limit=100),

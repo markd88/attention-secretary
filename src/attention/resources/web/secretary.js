@@ -644,7 +644,7 @@
     const results=(actions?.results || []).filter(r=>!asked.has(r.item_id)).map(r=>({...r,result:true}));
     $("decision-count").textContent = decisions.length + results.length;
     renderOnce("decisions",[...decisions,...results],renderDecisions);
-    syncItemPage(office.items);
+    syncItemPage(office.open_items);
     renderTaskTool();
     document.querySelectorAll("[data-write]").forEach(el => el.disabled = !fresh || el.hasAttribute("data-builtin"));
     const name = office.secretary_name || t("秘书");
