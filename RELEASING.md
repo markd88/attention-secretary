@@ -10,6 +10,8 @@
 4. 满意了就按下面的步骤发版：改三处版本号，推 `v*` 标签，CI 发布。
 5. 稳定版的关于页会提示有新版本，像普通用户一样点「更新 Attention」或运行 `attention update`。
 
+想在开发版里用真实数据试：`.venv/bin/python scripts/copy_stable_to_dev.py`。它会停掉开发版，把 `~/.attention` 的事项、秘书设置和结果复制进 `~/.attention-dev`（原来的开发版数据移到废纸篓），把记录里指向 `~/.attention` 的路径改成指向 `~/.attention-dev`，再启动开发版。稳定版的数据只读不写，稳定版也不用退出。加 `--no-start` 则复制完不启动。注意：开发版的秘书会看到这些真实事项，别让它去推进会对外发出去的事。
+
 打开发版之前先删掉旧的 `dist/Attention Dev.app`（构建脚本不会覆盖已有的输出），替换 `~/Applications` 里那一份前先退出开发版（⌘Q）。
 
 发布由 GitHub Actions 自动完成（`.github/workflows/release.yml`）。打一个 `v` 开头的版本标签并推送，就会：
