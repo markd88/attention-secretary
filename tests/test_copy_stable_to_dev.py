@@ -90,3 +90,18 @@ def test_refuses_without_stable_data(tmp_path):
     with pytest.raises(RuntimeError, match="No stable data"):
         copy_stable_to_dev(tmp_path, trash=tmp_path / "Trash")
     assert not (tmp_path / ".attention-dev").exists()
+
+
+def test_a_dev_window_that_will_not_quit_is_terminated(tmp_path):
+    """Seen 2026-12-07: quitting Attention Dev through AppleScript hung and then said "User canceled"."""
+    import subprocess
+    from copy_stable_to_dev import quit_dev_window
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[0] == "/usr/bin/osascript":
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return subprocess.CompletedProcess(argv, 0)
+    quit_dev_window(tmp_path, run=run)
+    assert calls[-1] == ["/usr/bin/pkill", "-TERM", "-f", "^" + str(tmp_path / "Applications/Attention Dev.app/Contents/MacOS/Attention").replace(".", "\\.") + "$"]
+    assert all("/Applications/Attention.app" not in " ".join(argv) for argv in calls)   # never the stable app

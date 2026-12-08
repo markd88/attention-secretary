@@ -114,12 +114,24 @@ def copy_stable_to_dev(home: Path, trash: Path | None = None) -> dict:
             "previous_dev_data": str(previous) if previous else None}
 
 
+def quit_dev_window(home: Path, run=subprocess.run) -> None:
+    """Ask the Dev window app to quit; if it hangs or refuses, terminate exactly that program (it holds no data)."""
+    try:
+        done = run(["/usr/bin/osascript", "-e", 'if application "Attention Dev" is running then quit app "Attention Dev"'],
+                   check=False, timeout=10, capture_output=True)
+        if done.returncode == 0:
+            return
+    except subprocess.TimeoutExpired:
+        pass
+    program = str(home / DEV_APP / "Contents/MacOS/Attention").replace(".", "\\.")
+    run(["/usr/bin/pkill", "-TERM", "-f", "^" + program + "$"], check=False, timeout=10)
+
+
 def stop_dev(home: Path) -> None:
     backend = home / DEV_APP / "Contents/Resources/backend/attention-backend"
     if backend.exists() and dev_running(home / DEV):
         subprocess.run([str(backend), "stop", "--root-dir", str(home / DEV), "--wait"], check=True, timeout=60)
-    subprocess.run(["/usr/bin/osascript", "-e", 'if application "Attention Dev" is running then quit app "Attention Dev"'],
-                   check=False, timeout=30)
+    quit_dev_window(home)
     for _ in range(50):
         if not dev_running(home / DEV):
             return
