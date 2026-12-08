@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build an ad-hoc-signed local Mac app. Never install or start a background job."""
 import argparse
+import json
 import os
 import re
 from pathlib import Path
@@ -9,12 +10,43 @@ import subprocess
 import sys
 import tempfile
 
-from build_backend import build as build_backend
+from build_backend import CHANNELS, build as build_backend
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_NAMES = {"stable": "Attention", "dev": "Attention Dev"}
 
 
-def build(output: Path, backend: Path | None = None) -> Path:
+def default_output(channel: str) -> Path:
+    return ROOT / "dist" / f"{APP_NAMES[channel]}.app"
+
+
+def render_info_plist(template: str, version: str, channel: str) -> str:
+    """The app's Info.plist. Stable is the template with the version stamped in, exactly as before; dev also gets its
+    own bundle identity and name, and the AttentionChannel key the native app reads."""
+    if channel not in CHANNELS:
+        raise ValueError(f"Unknown channel: {channel!r}")
+    plist = re.sub(r"(<key>CFBundleShortVersionString</key><string>)[^<]*(</string>)", rf"\g<1>{version}\g<2>", template)
+    if channel == "stable":
+        return plist
+    for key, value in (("CFBundleIdentifier", "local.attention.app.dev"), ("CFBundleName", "Attention Dev"),
+                       ("CFBundleDisplayName", "Attention Dev")):
+        plist, count = re.subn(rf"(<key>{key}</key><string>)[^<]*(</string>)", rf"\g<1>{value}\g<2>", plist)
+        if count != 1:
+            raise ValueError(f"Info.plist template has no single {key}")
+    head, tail = plist.rsplit("</dict>", 1)
+    return head + "<key>AttentionChannel</key><string>dev</string>\n</dict>" + tail
+
+
+def backend_channel(backend: Path) -> str:
+    """The channel a built backend was made for; its build-info.json names it only when it is not stable."""
+    return json.loads((backend / "build-info.json").read_text()).get("channel", "stable")
+
+
+def build(output: Path, backend: Path | None = None, channel: str = "stable") -> Path:
+    if channel not in CHANNELS:
+        raise ValueError(f"Unknown channel: {channel!r}")
+    if backend and backend_channel(backend) != channel:
+        raise ValueError(f"The backend in {backend} was built for {backend_channel(backend)}, not {channel}")
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise ValueError("App output already exists; choose a fresh destination")
@@ -28,9 +60,7 @@ def build(output: Path, backend: Path | None = None) -> Path:
         resources.mkdir()
         # One version everywhere: attention.__version__ is stamped into the app bundle.
         version = re.search(r'__version__ = "([^"]+)"', (ROOT / "src/attention/__init__.py").read_text()).group(1)
-        plist = re.sub(r"(<key>CFBundleShortVersionString</key><string>)[^<]*(</string>)", rf"\g<1>{version}\g<2>",
-                       (ROOT / "native/Info.plist").read_text())
-        (contents / "Info.plist").write_text(plist)
+        (contents / "Info.plist").write_text(render_info_plist((ROOT / "native/Info.plist").read_text(), version, channel))
         shutil.copytree(ROOT / "native/pets", resources / "pets")
         for name in ("AppIcon.icns", "MenuMark.png", "Logo.png"):  # the A logo: app icon, menu bar mark, pages
             shutil.copy2(ROOT / "native/branding" / name, resources / name)
@@ -43,7 +73,7 @@ def build(output: Path, backend: Path | None = None) -> Path:
         if backend:
             shutil.copytree(backend.resolve(), resources / "backend")
         else:
-            build_backend(resources / "backend")
+            build_backend(resources / "backend", channel)
         sources = [ROOT / "native" / file for file in ("Strings.swift", "Settings.swift", "ServiceClient.swift", "WorkWindow.swift", "Pet.swift", "StatusItem.swift", "main.swift")]
         # Build for the oldest macOS Info.plist promises, not for the machine that happens to build it.
         minimum = re.search(r"<key>LSMinimumSystemVersion</key><string>([0-9.]+)</string>", (ROOT / "native/Info.plist").read_text()).group(1)
@@ -60,10 +90,12 @@ def build(output: Path, backend: Path | None = None) -> Path:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/Attention.app")
+    parser.add_argument("--output", type=Path, help="Default: dist/Attention.app, or dist/Attention Dev.app for dev")
     parser.add_argument("--backend", type=Path, help="Reuse an existing built backend without rebuilding Python")
+    parser.add_argument("--channel", choices=CHANNELS, default="stable",
+                        help="dev: Attention Dev, with its own data folder and background service, beside the stable app")
     args = parser.parse_args()
-    print(build(args.output, args.backend))
+    print(build(args.output or default_output(args.channel), args.backend, args.channel))
 
 
 if __name__ == "__main__":

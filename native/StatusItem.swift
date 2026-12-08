@@ -29,7 +29,9 @@ final class StatusItem: NSObject {
                 self.notificationsEnabled=self.notificationsEnabled && (settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional)
             }
         }
-        item.button?.imagePosition = .imageOnly
+        // The dev build says so next to its mark, so it is never mistaken for the stable app beside it.
+        item.button?.imagePosition = AppChannel.current.isDev ? .imageLeft : .imageOnly
+        if AppChannel.current.isDev { item.button?.title = "DEV" }
         setStatus(L("正在连接"), .none)
         statusLine.isEnabled = false
         petToggle.target = self; petToggle.action = #selector(togglePet)
@@ -133,12 +135,14 @@ final class StatusItem: NSObject {
     func setStatus(_ text: String, _ value: StatusDot) {
         DispatchQueue.main.async {
             self.statusLine.title = text
-            self.item.button?.toolTip = (AppLanguage.current == "zh" ? "Attention 留意 · " : "Attention · ") + text
+            let name = AppChannel.current.isDev ? "Attention Dev · " : (AppLanguage.current == "zh" ? "Attention 留意 · " : "Attention · ")
+            self.item.button?.toolTip = name + text
             if self.item.button?.image == nil || self.dot != value {
                 self.dot = value
                 self.item.button?.image = StatusMark.image(dot: value)
             }
-            if self.item.button?.title.isEmpty == false { self.item.button?.title = "" }
+            let title = AppChannel.current.isDev ? "DEV" : ""
+            if self.item.button?.title != title { self.item.button?.title = title }
         }
     }
     private func setPet(_ state: PetState) {
