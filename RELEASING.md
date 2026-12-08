@@ -1,5 +1,17 @@
 # 发布新版本
 
+## 日常开发
+
+日常用的稳定版和正在开发的版本互不干扰：
+
+1. 稳定版像普通用户一样安装（`npm install -g attention-secretary` → `attention install`），数据在 `~/.attention`。
+2. 改代码，跑 `.venv/bin/python -m pytest -q`。
+3. `.venv/bin/python scripts/build_app.py --channel dev` 打出 `Attention Dev.app`，放进 `~/Applications` 自己用一用。它的数据在 `~/.attention-dev`，后台服务是 `ai.attention.host.dev`，和稳定版同时运行也没关系。
+4. 满意了就按下面的步骤发版：改三处版本号，推 `v*` 标签，CI 发布。
+5. 稳定版的关于页会提示有新版本，像普通用户一样点「更新 Attention」或运行 `attention update`。
+
+打开发版之前先删掉旧的 `dist/Attention Dev.app`（构建脚本不会覆盖已有的输出），替换 `~/Applications` 里那一份前先退出开发版（⌘Q）。
+
 发布由 GitHub Actions 自动完成（`.github/workflows/release.yml`）。打一个 `v` 开头的版本标签并推送，就会：
 
 1. 检查标签和代码里的版本号一致；

@@ -143,6 +143,16 @@ python3.12 -m venv .venv && .venv/bin/python -m pip install -e '.[api,dev,build]
 .venv/bin/python scripts/build_app.py --output dist/Attention.app
 ```
 
+### Trying your changes beside the app you use
+
+Build the dev app instead:
+
+```bash
+.venv/bin/python scripts/build_app.py --channel dev
+```
+
+This makes `dist/Attention Dev.app`. Move it to `~/Applications` and open it. It keeps its data in `~/.attention-dev` and runs its own background service, so it can run at the same time as your installed Attention without touching its items. Its menu bar mark says `DEV`, and it never updates itself. Running the backend straight from source (`python -m attention.cli serve`) also uses `~/.attention-dev` unless you pass `--root-dir`.
+
 See [docs/architecture.md](https://github.com/markd88/attention-secretary/blob/main/docs/architecture.md) and [RELEASING.md](https://github.com/markd88/attention-secretary/blob/main/RELEASING.md).
 
 ## Feedback

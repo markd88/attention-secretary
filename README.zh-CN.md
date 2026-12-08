@@ -141,6 +141,16 @@ python3.12 -m venv .venv && .venv/bin/python -m pip install -e '.[api,dev,build]
 .venv/bin/python scripts/build_app.py --output dist/Attention.app
 ```
 
+### 在日常用的版本旁边试改动
+
+改成打开发版：
+
+```bash
+.venv/bin/python scripts/build_app.py --channel dev
+```
+
+会生成 `dist/Attention Dev.app`，把它移到 `~/Applications` 再打开。它的数据放在 `~/.attention-dev`，有自己的后台服务，可以和你装好的 Attention 同时运行，不会动到那边的事项。它的菜单栏图标旁边写着 `DEV`，也不会自己更新。从源码直接跑后台（`python -m attention.cli serve`）时，不加 `--root-dir` 也默认用 `~/.attention-dev`。
+
 架构说明见 [docs/architecture.md](https://github.com/markd88/attention-secretary/blob/main/docs/architecture.md)，发布流程见 [RELEASING.md](https://github.com/markd88/attention-secretary/blob/main/RELEASING.md)。
 
 ## 反馈
