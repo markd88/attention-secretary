@@ -133,8 +133,14 @@ def test_internal_cli_hook_entry_works_without_starting_a_service(tmp_path, monk
 
 
 def test_frozen_hook_uses_packaged_backend_not_system_python(tmp_path, monkeypatch):
+    # A packaged app without its tiny hook program, in a temporary folder: a real Attention installed in
+    # /Applications on the machine running the tests must not change the answer.
+    backend = tmp_path / "Attention.app/Contents/Resources/backend/attention-backend"
+    backend.parent.mkdir(parents=True)
+    backend.write_text("#!/bin/sh\n")
+    backend.chmod(0o700)
     monkeypatch.setattr("sys.frozen", True, raising=False)
-    monkeypatch.setattr("sys.executable", "/Applications/Attention.app/Contents/Resources/backend/attention-backend")
+    monkeypatch.setattr("sys.executable", str(backend))
     script = _hook_script(tmp_path / "stop-r1.jsonl")
     assert "attention-backend terminal-hook --hook-file" in script.read_text()
     assert "terminal_hook.py" not in script.read_text()
