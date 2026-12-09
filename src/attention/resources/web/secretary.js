@@ -818,6 +818,15 @@
     if($("detail-dialog").open) $("detail-dialog").close();
     await afterItemsChanged();
   }
+  // Done: the details close (the item leaves the list) and a notice says where it went, so it doesn't look lost.
+  async function completeItem(item) {
+    await json(`/v1/items/${encodeURIComponent(item.id)}`,{fields:{stage:"completed"},expected_revision:item.revision});
+    window.webkit?.messageHandlers?.itemCompleted?.postMessage(item.id);
+    if($("detail-dialog").open) $("detail-dialog").close();
+    await afterItemsChanged();
+    const said = t("已完成，移到「已完成」里了。");
+    announce(said); setTimeout(() => { if($("notice").textContent === said) announce(""); }, 6000);
+  }
   // A task's project folder: one line in its details. Choosing (Finder can make a new folder) or removing saves at once.
   let taskWorkspacePicker=null;
   window.ddSetTaskWorkspacePath=(token,path)=>{
@@ -882,14 +891,7 @@
     // Less used actions behind "…": marking done is the user's call, deleting is rare.
     const more = node("details","","detail-more"); const toggle = node("summary","⋯"); toggle.setAttribute("aria-label",t("更多"));
     const menu = node("div","","detail-menu"); more.append(toggle,menu);
-    if(open) menu.append(button(t("标记完成"),async () => {
-      await json(`/v1/items/${encodeURIComponent(ident)}`,{fields:{stage:"completed"},expected_revision:item.revision});
-      window.webkit?.messageHandlers?.itemCompleted?.postMessage(ident);
-      await openItem(ident); await refresh();
-      // It leaves the list; say where it went so it doesn't look lost.
-      const said = t("已完成，移到「已完成」里了。");
-      announce(said); setTimeout(() => { if($("notice").textContent === said) announce(""); }, 6000);
-    }));
+    if(open) menu.append(button(t("标记完成"),() => completeItem(item)));
     // Move the task's session to the other tool, with its progress (shown once it has a session).
     const TOOL_NAME = {claude:"Claude Code", codex:"Codex"};
     const current = data.task_session?.tool, other = current === "codex" ? "claude" : "codex";
