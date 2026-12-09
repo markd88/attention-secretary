@@ -144,6 +144,7 @@ window.ATTENTION_STRINGS = {
     "检查一下网络，再试一次。": "Check your connection and try again.",
     "已导出到 {path}": "Exported to {path}",
     "已删除「{title}」。": "Deleted “{title}”.",
+    "这份结果打不开了：文件可能被移动、删除或改动过。": "This result can't be opened: the file may have been moved, deleted or changed.",
     "重试": "Try again",
     "已经是最新版本（{v}）。": "You're up to date ({v}).",
     "这个版本还没有设置发布地址，暂时没法检查更新。": "This build has no release address yet, so it can't check for updates.",

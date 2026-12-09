@@ -94,3 +94,17 @@ def test_a_delete_the_secretary_asks_for_is_confirmed_where_the_user_is():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "once each" in result.stdout
+
+
+def test_a_result_that_cannot_be_opened_says_so_plainly():
+    """User feedback 2026-12-09: 查看 showed 「记录或授权已变化，请刷新后重试。Artifact integrity check failed」."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/artifact_open_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "plain message" in result.stdout

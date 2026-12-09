@@ -337,7 +337,14 @@
     return root;
   }
   async function artifact(ident) {
-    const text = await (await api(`/v1/artifacts/${encodeURIComponent(ident)}`)).text();
+    let response;
+    try { response = await api(`/v1/artifacts/${encodeURIComponent(ident)}`); }
+    catch(error) {
+      // Gone, or no longer the file that was saved: say that plainly instead of the server's integrity wording.
+      if(error.status === 404 || error.status === 409) throw new Error(t("这份结果打不开了：文件可能被移动、删除或改动过。"));
+      throw error;
+    }
+    const text = await response.text();
     $("artifact-content").replaceChildren(renderMarkdown(text));
     if(!$("artifact-dialog").open) $("artifact-dialog").showModal();
   }
