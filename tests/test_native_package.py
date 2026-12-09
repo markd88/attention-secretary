@@ -198,7 +198,12 @@ print(AppChannel.dev.runtimeRoot(home: URL(fileURLWithPath: "/h")).path)
 print(AppChannel.stable.runtimeRoot(home: URL(fileURLWithPath: "/h")).path)
 ''')
     out = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5).stdout.split()
-    assert out == ["ai.attention.host", "ai.attention.host.dev", "ai.attention.host", "/h/.attention-dev", "/h/.attention"]
+    # The Mac app and the backend must agree on each channel's service and data folder.
+    from pathlib import Path
+    from attention.channel import default_root, service_label
+    home = Path("/h")
+    assert out == [service_label("stable"), service_label("dev"), service_label("stable"),
+                   str(default_root("dev", home)), str(default_root("stable", home))]
 
 
 def test_native_dev_start_plan_uses_dev_label_and_root(tmp_path):

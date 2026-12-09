@@ -42,6 +42,13 @@ class FollowUps:
         db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",(self._key(item_id),encode(body)))
 
     @staticmethod
+    def forget(db,item_id):
+        """The item is deleted: its follow-up and any reminder still waiting go, inside the caller's transaction."""
+        row=db.execute("SELECT value_json FROM settings WHERE key=?",(FollowUps._key(item_id),)).fetchone()
+        if row:FollowUps._clear_pending(db,json.loads(row[0])["followup_id"])
+        db.execute("DELETE FROM settings WHERE key=?",(FollowUps._key(item_id),))
+
+    @staticmethod
     def _clear_pending(db,ident):
         db.execute("UPDATE inbox_events SET state='ignored' WHERE source='timer' AND kind='internal.followup.due' AND state='pending' AND json_extract(payload_json,'$.followup_id')=?",(ident,))
 

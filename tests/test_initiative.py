@@ -210,3 +210,24 @@ def test_the_window_sees_the_initiative_and_the_tasks_workspace(office):
     assert queued["workspace"] is None                                   # nothing on disk until it starts
     host.initiatives.decline(second["id"])
     assert execution_entry(host, second["id"])["initiative"] is None
+
+
+@pytest.mark.parametrize("ending", ["completed", "deleted"])
+def test_research_delivering_after_the_item_ended_leaves_it_ended(office, ending):
+    """Review 2026-12-08: a result arriving after the user finished or deleted the item must not reopen it."""
+    host, clock = office
+    item = ready_item(host)
+    ident = research(host, item["id"])["result"]["execution"]["execution_id"]
+    current = host.ledger.item(item["id"])
+    if ending == "completed":
+        host.ledger.update_item(item["id"], {"stage": "completed"}, current["revision"], USER, [said(host, "做完了")])
+    else:
+        from attention.business.deletion import delete_item
+        delete_item(host, item["id"], current["revision"], USER)
+    before = host.ledger.item(item["id"])
+    host.initiatives.on_result(host.executions.get(ident))
+    after = host.ledger.item(item["id"])
+    assert after["stage"] == before["stage"] and after["revision"] == before["revision"]
+    with host.store.transaction() as connection:
+        found = connection.execute("SELECT COUNT(*) FROM business_search WHERE id=?", (item["id"],)).fetchone()[0]
+    assert found == (0 if ending == "deleted" else 1)

@@ -143,8 +143,11 @@ class Initiatives:
         self._update(execution, delivered=True)
         ledger = self.host.ledger
         with self.host.store.transaction() as connection:
-            body = {**ledger.record(execution["item_id"])["data"], "stage": "result_ready"}
-            ledger._write(connection, execution["item_id"], "items", body, HOST, [execution["execution_id"]])
+            record = ledger.record(execution["item_id"])
+            # The user finished or deleted the item meanwhile: their decision stands, the result stays with the task.
+            if not record["archived"] and record["data"].get("stage") != "completed":
+                body = {**record["data"], "stage": "result_ready"}
+                ledger._write(connection, execution["item_id"], "items", body, HOST, [execution["execution_id"]])
         self.host.terminals.request_close(execution["execution_id"])   # a terminal the user talked in stays open
 
     # ---- the user stepping in --------------------------------------------------------------------------------

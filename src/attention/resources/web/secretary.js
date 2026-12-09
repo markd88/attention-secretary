@@ -188,8 +188,9 @@
         if(open) { open.remove(); todayChoicesFor = null; return; }
         todayChoicesFor = entry.item_id; showChoices();
       });
-      // A redraw while the choices are open (the window refreshes every few seconds) shows them again.
-      if(!mark && todayChoicesFor === entry.item_id) showChoices();
+      // A redraw while the choices are open (the window refreshes every few seconds) shows them again; once the entry
+      // is marked some other way (its details, the secretary), they are done with.
+      if(todayChoicesFor === entry.item_id) { if(mark) todayChoicesFor = null; else showChoices(); }
       return wrap;
     };
     open.forEach(entry => root.append(row(entry)));

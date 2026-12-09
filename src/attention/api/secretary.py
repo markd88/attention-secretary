@@ -86,7 +86,8 @@ class Persona(BaseModel):
     text: str = Field(max_length=20000)
 
 
-class ItemDeletion(BaseModel):
+class ItemRevision(BaseModel):
+    """The revision the window last saw, for a change that sends nothing else (delete, restore)."""
     model_config = ConfigDict(extra="forbid")
     expected_revision: int
 
@@ -420,7 +421,7 @@ def mount_secretary_api(app, host, auth):
         return {"persona": kit.persona()}
 
     @app.post("/v1/items/{item_id}/delete")
-    async def delete_item(item_id: str, body: ItemDeletion, request: Request):
+    async def delete_item(item_id: str, body: ItemRevision, request: Request):
         actor = auth.require_user(request, write=True)
         try:
             result = deletion.delete_item(host, item_id, body.expected_revision, actor)
@@ -430,7 +431,7 @@ def mount_secretary_api(app, host, auth):
             raise HTTPException(409, str(error)) from error
 
     @app.post("/v1/items/{item_id}/restore")
-    async def restore_item(item_id: str, body: ItemDeletion, request: Request):
+    async def restore_item(item_id: str, body: ItemRevision, request: Request):
         """Put a done item back on the list (the 已完成 page's 恢复)."""
         actor = auth.require_user(request, write=True)
         try:

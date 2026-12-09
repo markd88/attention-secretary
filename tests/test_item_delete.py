@@ -228,6 +228,28 @@ def test_cancelled_and_removed_items_from_before_are_deleted_once(case):
     host.store.close()
 
 
+def test_a_leftover_that_cannot_be_deleted_does_not_stop_the_service_from_starting(case, monkeypatch):
+    """Review 2026-12-08: the one-time cleanup runs as the upgraded service starts; one bad record must not block it."""
+    from factories import set_task
+    from attention.business import deletion
+    host = seed(build_host(case.paths, RuntimeSettings()))
+    set_task(host.store, "t-research", stage="cancelled")
+    with host.store.transaction() as connection:
+        connection.execute("UPDATE business_records SET archived=1 WHERE id='t-code'")
+    real = deletion.delete_item
+    def flaky(host_, item_id, *args):
+        if item_id == "t-code":
+            raise ValueError("Record exceeds the supported size")
+        return real(host_, item_id, *args)
+    monkeypatch.setattr(deletion, "delete_item", flaky)
+    assert deletion.delete_closed_leftovers(host) == 1
+    assert [entry["kind"] for entry in host.ledger.history("t-research")] == ["deleted"]
+    monkeypatch.setattr(deletion, "delete_item", real)
+    assert deletion.delete_closed_leftovers(host) == 1   # the one that failed is tried again on the next start
+    assert deletion.delete_closed_leftovers(host) == 0
+    host.store.close()
+
+
 def test_deleting_leaves_messages_the_secretary_is_still_handling(client):
     """An edit right before the delete may already be on its way to the secretary; pulling it out would break that."""
     host = client.host

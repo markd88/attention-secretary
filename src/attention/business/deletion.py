@@ -7,6 +7,7 @@ what they made, and the project folder. Only the user deletes; the secretary can
 from __future__ import annotations
 
 import json
+import logging
 
 from attention.contracts import ActorContext
 from attention.followups import FollowUps
@@ -15,6 +16,7 @@ from attention.progress_requests import PREFIX as PROGRESS_PREFIX
 from attention.today import TodayMarks
 
 LEFTOVERS_DONE_KEY = "migration:closed_items_deleted"
+LOG = logging.getLogger(__name__)
 
 
 def delete_item(host, item_id: str, expected_revision: int, actor: ActorContext) -> dict:
@@ -31,10 +33,8 @@ def delete_item(host, item_id: str, expected_revision: int, actor: ActorContext)
 
 
 def _forget(host, connection, item_id: str) -> None:
-    followup = connection.execute("SELECT value_json FROM settings WHERE key=?", (FollowUps._key(item_id),)).fetchone()
-    if followup:
-        FollowUps._clear_pending(connection, json.loads(followup[0])["followup_id"])
-    connection.execute("DELETE FROM settings WHERE key IN (?,?)", (FollowUps._key(item_id), CLAIM_PREFIX + item_id))
+    FollowUps.forget(connection, item_id)
+    connection.execute("DELETE FROM settings WHERE key=?", (CLAIM_PREFIX + item_id,))
     connection.execute("DELETE FROM settings WHERE key LIKE ? AND json_extract(value_json,'$.item_id')=?",
                        (PROGRESS_PREFIX + "%", item_id))
     TodayMarks(host.store, host.clock).clear(item_id)
@@ -54,7 +54,10 @@ def _forget(host, connection, item_id: str) -> None:
 
 
 def delete_closed_leftovers(host) -> int:
-    """Once: items cancelled or removed before there was a real delete are deleted now. Returns how many."""
+    """Items cancelled or removed before there was a real delete are deleted as the service starts. Returns how many.
+
+    It runs until every one is gone: one that fails is logged and tried again on the next start, and never keeps the
+    service from starting."""
     actor = ActorContext(kind="user", actor_id="upgrade")
     with host.store.transaction() as connection:
         if connection.execute("SELECT 1 FROM settings WHERE key=?", (LEFTOVERS_DONE_KEY,)).fetchone():
@@ -62,10 +65,18 @@ def delete_closed_leftovers(host) -> int:
         rows = connection.execute(
             "SELECT id,revision FROM business_records WHERE collection='items' AND json_extract(body_json,'$.deleted') IS NULL "
             "AND (archived=1 OR json_extract(body_json,'$.stage')='cancelled')").fetchall()
-        for row in rows:
+    deleted = failed = 0
+    for row in rows:
+        try:
             delete_item(host, row["id"], row["revision"], actor)
-        connection.execute("INSERT INTO settings(key,value_json) VALUES (?,'true')", (LEFTOVERS_DONE_KEY,))
-    return len(rows)
+            deleted += 1
+        except Exception:   # noqa: BLE001 - any failure: leave this one for the next start
+            failed += 1
+            LOG.exception("Could not delete an old cancelled or removed item; will retry on the next start")
+    if not failed:
+        with host.store.transaction() as connection:
+            connection.execute("INSERT OR IGNORE INTO settings(key,value_json) VALUES (?,'true')", (LEFTOVERS_DONE_KEY,))
+    return deleted
 
 
 def request_delete(host, item_id: str, source_refs: list[str]) -> dict:
@@ -77,10 +88,11 @@ def request_delete(host, item_id: str, source_refs: list[str]) -> dict:
     if item["archived"]:
         raise ValueError("This item was already deleted")
     question = tr("彻底删除「{title}」？", title=item["title"])
-    decision_id = host.decisions.create("__office__", question, {"kind": "delete_item", "item_id": item_id, "title": item["title"]})
-    DeliveryService(host.store).enqueue("__office__", {"kind": "decision", "text": question, "decision_id": decision_id},
-                                        "decision:" + decision_id)
+    # One transaction: a card that exists is always linked to its item, so deleting the item clears it.
     with host.store.transaction() as connection:
+        decision_id = host.decisions.create("__office__", question, {"kind": "delete_item", "item_id": item_id, "title": item["title"]})
+        DeliveryService(host.store).enqueue("__office__", {"kind": "decision", "text": question, "decision_id": decision_id},
+                                            "decision:" + decision_id)
         connection.execute("INSERT OR IGNORE INTO secretary_decisions(decision_id,item_id,action) VALUES (?,?,'delete')",
                            (decision_id, item_id))
     return {"decision_id": decision_id, "status": "waiting_user",
