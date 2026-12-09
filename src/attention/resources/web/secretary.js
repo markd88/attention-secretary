@@ -837,6 +837,8 @@
     more.append(toggle,menu);
     return more;
   }
+  // A short confirmation in the floating notice that clears itself (a newer notice replaces it).
+  function flashNotice(text) { announce(text); setTimeout(() => { if($("notice").textContent === text) announce(""); }, 4000); }
   async function afterItemsChanged() {
     signatures.delete("item-list"); await refresh();
     if(selectedPage === "done") await loadDone();
@@ -881,6 +883,10 @@
     if(approved === null) return;   // answered elsewhere meanwhile
     await json(`/v1/decisions/${encodeURIComponent(request.decision_id)}/resolve`,{answer:{approved},payload_hash:request.payload_hash});
     await afterItemsChanged();
+    if(!approved) return;
+    // Deleted: say so where the user answered.
+    const said = t("已删除「{title}」。",{title: request.proposal.title});
+    if(inChat) flashTerminalBar(said); else flashNotice(said);
   }
   // Resolves true (彻底删除), false (保留) or null (closed because the request was answered elsewhere). It doesn't take
   // the keyboard: the user can keep typing to the secretary while it's up.
@@ -891,6 +897,7 @@
                 node("span",t("删除后找不回来。项目文件夹里的文件会保留。"),"terminal-confirm-note"));
     const keep = node("button",t("保留"),"terminal-key"), remove = node("button",t("彻底删除"),"terminal-key terminal-key-danger");
     keep.type = remove.type = "button";
+    clearTimeout(terminalBarFade);
     bar.replaceChildren(text, keep, remove); bar.hidden = false; stage.classList.add("confirming"); refitTerminal();
     return new Promise(resolve => {
       const close = answer => { terminalConfirm = null; bar.hidden = true; bar.replaceChildren(); stage.classList.remove("confirming"); refitTerminal(); resolve(answer); };
@@ -898,12 +905,25 @@
       terminalConfirm = {id, close};
     });
   }
+  // The bar under the terminal says the delete went through, then folds away (a new confirmation replaces it).
+  let terminalBarFade = null;
+  function flashTerminalBar(text) {
+    const bar = $("terminal-confirm"), stage = bar.parentElement;
+    bar.replaceChildren(node("span","✓ " + text,"terminal-confirm-text terminal-confirm-done"));
+    bar.hidden = false; stage.classList.add("confirming"); refitTerminal();
+    clearTimeout(terminalBarFade);
+    terminalBarFade = setTimeout(() => {
+      if(terminalConfirm) return;
+      bar.hidden = true; bar.replaceChildren(); stage.classList.remove("confirming"); refitTerminal();
+    }, 3000);
+  }
   function refitTerminal() { if(term.fit) requestAnimationFrame(() => { try { term.fit.fit(); } catch {} }); }
   async function deleteItem(item) {
     if(!await confirmDelete(item.title)) return;
     await json(`/v1/items/${encodeURIComponent(item.id)}/delete`,{expected_revision:item.revision});
     if($("detail-dialog").open) $("detail-dialog").close();
     await afterItemsChanged();
+    flashNotice(t("已删除「{title}」。",{title: item.title}));
   }
   // Done: the details close (the item leaves the list) and a notice says where it went, so it doesn't look lost.
   async function completeItem(item) {
@@ -911,8 +931,7 @@
     window.webkit?.messageHandlers?.itemCompleted?.postMessage(item.id);
     if($("detail-dialog").open) $("detail-dialog").close();
     await afterItemsChanged();
-    const said = t("已完成，移到「已完成」里了。");
-    announce(said); setTimeout(() => { if($("notice").textContent === said) announce(""); }, 6000);
+    flashNotice(t("已完成，移到「已完成」里了。"));
   }
   // A task's project folder: one line in its details. Choosing (Finder can make a new folder) or removing saves at once.
   let taskWorkspacePicker=null;

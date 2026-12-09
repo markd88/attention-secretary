@@ -143,6 +143,7 @@ window.ATTENTION_STRINGS = {
     "下载没有完成": "The download didn't finish",
     "检查一下网络，再试一次。": "Check your connection and try again.",
     "已导出到 {path}": "Exported to {path}",
+    "已删除「{title}」。": "Deleted “{title}”.",
     "重试": "Try again",
     "已经是最新版本（{v}）。": "You're up to date ({v}).",
     "这个版本还没有设置发布地址，暂时没法检查更新。": "This build has no release address yet, so it can't check for updates.",

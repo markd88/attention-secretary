@@ -6,7 +6,7 @@ assert(start>=0,'completeItem is missing');
 const snippet=source.slice(start,source.indexOf('\n  }\n',start)+4);
 const calls=[],opened=[],notices=[];
 const dialog={open:true,close(){this.open=false;calls.push('close');}};
-const completeItem=new Function('json','openItem','afterItemsChanged','announce','t','$','window','setTimeout',
+const completeItem=new Function('json','openItem','afterItemsChanged','announce','t','$','window','setTimeout','flashNotice',
   snippet+';return completeItem;')(
   async(route,body)=>{calls.push(['post',route,body]);return {};},
   async id=>{opened.push(id);dialog.open=true;},
@@ -14,7 +14,7 @@ const completeItem=new Function('json','openItem','afterItemsChanged','announce'
   text=>notices.push(text),x=>x,
   id=>id==='detail-dialog'?dialog:{textContent:notices.at(-1)},
   {webkit:{messageHandlers:{itemCompleted:{postMessage:id=>calls.push(['native',id])}}}},
-  ()=>{});
+  ()=>{},text=>notices.push(text));
 (async()=>{
   await completeItem({id:'one',revision:4});
   assert.deepEqual(calls[0],['post','/v1/items/one',{fields:{stage:'completed'},expected_revision:4}]);
