@@ -1,6 +1,6 @@
 {
   "name": "attention-secretary",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Attention: a personal secretary for macOS that runs on your own Claude Code. Installs and updates the Attention app.",
   "license": "MIT",
   "bin": {
