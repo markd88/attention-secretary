@@ -198,8 +198,9 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             case .success(let endpoint): self.reconnect(endpoint)
             case .failure:
                 if self.userQuitBefore() {
-                    self.showDisconnected(.firstStart)
-                    self.handleDisconnectedAction()
+                    // Set up before, only stopped: no setup steps, just the logo while the background wakes up.
+                    self.showRelaunch()
+                    self.startBackground(shownAt: Date(), minimum: WorkWindow.relaunchMinimum)
                     return
                 }
                 self.showDisconnected(self.defaultDisconnectedState())
@@ -255,25 +256,38 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         guard let data = try? JSONSerialization.data(withJSONObject: [L(text)]), let json = String(data: data, encoding: .utf8) else { return }
         web.evaluateJavaScript("window.progress && window.progress(\(step), \(json)[0]);", completionHandler: nil)
     }
+    /// Each setup step stays up at least this long, even when the work behind it is done sooner, so the user can
+    /// read it; the bar may run a little behind the background. A failure shows at once.
+    static let stepMinimum: TimeInterval = 1.0
+    /// A relaunch's logo screen stays at least this long, so a fast start doesn't flash it.
+    static let relaunchMinimum: TimeInterval = 0.8
     @objc private func handleDisconnectedAction() {
         switch disconnectedState {
         case .needsApplicationsInstall:
             NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
         case .firstStart, .startFailed:
             welcomeProgress(1, "准备工作目录…")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + WorkWindow.stepMinimum) {
                 self.welcomeProgress(2, "正在启动本地后台…")
-                self.startBackgroundFromError()
+                self.startBackground(shownAt: Date(), minimum: WorkWindow.stepMinimum)
             }
         }
     }
-    @objc private func startBackgroundFromError() {
+    private func showRelaunch() {
+        web.configuration.userContentController.removeAllUserScripts()
+        endpoint = nil
+        window.contentView = web
+        web.loadHTMLString(WelcomePage.relaunchHTML(), baseURL: nil)
+    }
+    /// Start the background, then open the work window once the current screen has been up for `minimum` seconds.
+    private func startBackground(shownAt: Date, minimum: TimeInterval) {
         client.startBackground { result in
             switch result {
             case .success:
                 self.client.request(path:"/v1/control",body:["action":"start_work"]) { result in
-                    if case .success = result {self.window.contentView=self.web;self.open()}
-                    else {self.showDisconnected(.startFailed)}
+                    guard case .success = result else { self.showDisconnected(.startFailed); return }
+                    let wait = max(0, minimum - Date().timeIntervalSince(shownAt))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.window.contentView = self.web; self.open() }
                 }
             case .failure(let error):
                 if case LocalError.invalidInstallLocation = error { self.showDisconnected(.needsApplicationsInstall) }
@@ -323,9 +337,11 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
 }
 
 
-/// The first screen: logo, welcome, and a progress bar for the six setup steps. The Mac app shows it before the
-/// background service exists (steps 1-2); the web page shows the same design from step 3 on.
+/// The first screen: logo, welcome, and a progress bar for the setup steps. The Mac app shows it before the
+/// background service exists (steps 1-2); the web page's checklist takes over from step 3 on.
 enum WelcomePage {
+    /// The web checklist's steps: 准备工作目录, 启动本地后台, 选择 AI 工具, 检查版本, 叫醒秘书.
+    static let steps = 5
     /// The A logo from Resources, inlined so the generated page needs no file access.
     static let logo: String = {
         guard let url = Bundle.main.url(forResource: "Logo", withExtension: "png"), let data = try? Data(contentsOf: url) else { return "" }
@@ -341,8 +357,8 @@ enum WelcomePage {
         case .startFailed: failedStep = 2; failText = L(state.title); detail = L(state.message); sub = ""
         case .needsApplicationsInstall: failedStep = 1; failText = L(state.title); detail = L(state.message); sub = ""
         }
-        let bar = failedStep > 0 ? "<div class='bar'><div class='fill failed' style='width:\(Int(Double(failedStep) / 6 * 100))%'></div></div>" : "<div class='bar' id='bar' hidden><div class='fill' id='fill'></div></div>"
-        let step = failedStep > 0 ? "<div class='step'><span class='count'>\(failedStep)/6</span>\(esc(failText))</div><div class='detail'>\(esc(detail))</div>" : "<div class='step' id='step'></div>"
+        let bar = failedStep > 0 ? "<div class='bar'><div class='fill failed' style='width:\(Int(Double(failedStep) / Double(steps) * 100))%'></div></div>" : "<div class='bar' id='bar' hidden><div class='fill' id='fill'></div></div>"
+        let step = failedStep > 0 ? "<div class='step'><span class='count'>\(failedStep)/\(steps)</span>\(esc(failText))</div><div class='detail'>\(esc(detail))</div>" : "<div class='step' id='step'></div>"
         return """
         <!doctype html><html><head><meta charset='utf-8'><style>
         html,body{margin:0;height:100%;background:#f7f7f6;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,sans-serif;-webkit-user-select:text}
@@ -365,11 +381,29 @@ enum WelcomePage {
           var sub = document.getElementById('sub'), go = document.getElementById('go');
           if (!bar || !fill || !step) return;
           bar.hidden = false; if (sub) sub.style.visibility = 'hidden'; if (go) go.style.display = 'none';
-          fill.style.width = Math.round(n / 6 * 100) + '%';
-          step.innerHTML = ''; var c = document.createElement('span'); c.className = 'count'; c.textContent = n + '/6';
+          fill.style.width = Math.round(n / \(steps) * 100) + '%';
+          step.innerHTML = ''; var c = document.createElement('span'); c.className = 'count'; c.textContent = n + '/\(steps)';
           step.appendChild(c); step.appendChild(document.createTextNode(text));
         };
         </script></body></html>
+        """
+    }
+    /// Reopening after the background was stopped: the logo breathing and one line, no setup steps.
+    static func relaunchHTML() -> String {
+        let line = L("正在叫醒秘书").replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+        return """
+        <!doctype html><html><head><meta charset='utf-8'><style>
+        html,body{margin:0;height:100%;background:#f7f7f6;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,sans-serif}
+        main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center}
+        @keyframes breathe{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.05);opacity:.85}}
+        @keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%,100%{content:'...'}}
+        img{width:72px;height:72px;animation:breathe 2.4s ease-in-out infinite}
+        p{margin:22px 0 0}.dots::after{content:'';display:inline-block;width:1.2em;text-align:left;animation:dots 1.6s steps(1) infinite}
+        @media (prefers-reduced-motion: reduce){img{animation:none}.dots::after{animation:none;content:'…'}}
+        @media (prefers-color-scheme: dark){html,body{background:#1a221d;color:#e7ede7}}
+        </style></head><body><main role='status'>
+        <img src='\(WelcomePage.logo)' alt=''><p>\(line)<span class='dots'></span></p>
+        </main></body></html>
         """
     }
 }

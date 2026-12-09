@@ -613,20 +613,27 @@
       });
     });
   }
+  // Each step stays up at least a second, even when its work is done sooner, so the user can read it; the list may
+  // run a little behind the background.
+  const WELCOME_STEP_MINIMUM = 1000;
+  let welcomeStepShownAt = 0;
+  async function nextWelcomeStep(n) {
+    await pause(WELCOME_STEP_MINIMUM - (Date.now() - welcomeStepShownAt));
+    welcomeStep(n); welcomeStepShownAt = Date.now();
+  }
   async function runWelcome() {
     if(welcome.mode === "running") return;
     welcome.mode = "running"; welcome.dismissed = null; welcomeShow();
     try {
       // Steps 1-2 already ran in the Mac app before this page existed: tick them off so the user sees they happened.
-      welcomeStep(1); await pause(300);
-      welcomeStep(2); await pause(300);
-      welcomeStep(3);
+      await nextWelcomeStep(1);
+      await nextWelcomeStep(2);
+      await nextWelcomeStep(3);
       if(!status?.service?.onboarded) await welcomeChooseTool();   // first run only; later it's in Settings
-      welcomeStep(4);
+      await nextWelcomeStep(4);
       const checked = await json("/v1/setup/check",{});
-      await pause(300);
-      if(!checked.ok) return welcomeFail(checked);
-      welcomeStep(5);
+      if(!checked.ok) return welcomeFail(checked);   // a failure shows at once
+      await nextWelcomeStep(5);
       for(let waited = 0; waited < 90000; waited += 1500) {   // the secretary starts within a few seconds
         if(waited === 6000) $("welcome-detail").append(node("p", t("秘书第一次启动要多等一会儿"), "subtle"));
         const data = await json("/v1/terminals");

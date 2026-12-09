@@ -94,6 +94,7 @@ let englishStrings: [String: String] = [
     "在访达中显示": "Show in Finder",
     "准备工作目录…": "Preparing the working folder…",
     "正在启动本地后台…": "Starting the background service…",
+    "正在叫醒秘书": "Waking up the secretary",
     // work window
     "Attention · 工作窗口": "Attention · Work window",
     "导出未成功，请检查本机后台连接。": "Export failed. Check the background service.",
