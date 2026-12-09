@@ -160,3 +160,15 @@ def test_restart_to_update_installs_only_the_verified_download(release, tmp_path
     result = subprocess.run(["node", str(ROOT / "tests/js/installer_downloaded.js"), str(release / "Attention.app"), str(tmp_path / "scratch")],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_automatic_install_waits_until_the_secretary_is_idle(tmp_path):
+    """User feedback 2026-12-08: after the download, install by itself as soon as the secretary is idle."""
+    import os
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    home = tmp_path.resolve() / "home"
+    home.mkdir()
+    result = subprocess.run(["node", str(ROOT / "tests/js/installer_wait_idle.js")], capture_output=True, text=True,
+                            timeout=60, env={**os.environ, "HOME": str(home)})
+    assert result.returncode == 0, result.stdout + result.stderr

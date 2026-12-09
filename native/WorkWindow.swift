@@ -286,60 +286,76 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             }
         }
     }
-    // ---- Updating: download in the background (progress goes to the page), install when the user restarts --------
+    // ---- Updating: download in the background, then install by itself once the secretary is idle ------------------
+    // Both steps run the updater with JSON events on stdout, passed on to the page (ddUpdateEvent). The window is
+    // covered only when the install really starts ("installing"); while it waits for idle the user keeps working.
     private var updateDownload: Process?
+    private var updateInstall: Process?
+    // Set the moment a step is asked for (finding Node.js takes a moment): the page and the finished download may
+    // both ask for the install, and the updater must run once.
+    private var updateDownloadPending = false
+    private var updateInstallPending = false
     private var updateOutput = Data()
     private var updateCancelled = false
+    private var updateInstalling = false
     private func updateEvent(_ event: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: event), let json = String(data: data, encoding: .utf8) else { return }
         web.evaluateJavaScript("window.ddUpdateEvent && window.ddUpdateEvent(\(json));", completionHandler: nil)
     }
     private func runUpdate(_ step: UpdateLaunchPlan.Step, version: String) {
-        if step == .download && updateDownload != nil { return }
+        if step == .download { if updateDownloadPending || updateInstallPending { return }; updateDownloadPending = true }
+        else { if updateInstallPending { return }; updateInstallPending = true }
+        let finish = { if step == .download { self.updateDownloadPending = false } else { self.updateInstallPending = false } }
         client.updatePlan(version: version, step: step) { result in
             guard case .success(let plan) = result else {
-                self.updateEvent(["event": "failed", "message": L("没法开始更新：需要装好 Node.js。")]); return
+                finish(); self.updateEvent(["event": "failed", "message": L("没法开始更新：需要装好 Node.js。")]); return
             }
             let process = Process(); process.executableURL = plan.executable; process.arguments = plan.arguments
             process.standardError = FileHandle.nullDevice
-            if step == .download {
-                let pipe = Pipe(); process.standardOutput = pipe
-                self.updateOutput = Data(); self.updateCancelled = false
-                pipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty { handle.readabilityHandler = nil; return }
-                    DispatchQueue.main.async { self.readUpdateOutput(data) }
-                }
-                self.updateDownload = process
-            } else {
-                // Installing stops the background and replaces this app; the updater closes this window and opens the
-                // new one. Stdout goes nowhere, so nothing breaks when this process is gone.
-                process.standardOutput = FileHandle.nullDevice
-                self.showUpdating(version)
+            let pipe = Pipe(); process.standardOutput = pipe
+            self.updateOutput = Data()
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; return }
+                DispatchQueue.main.async { self.readUpdateOutput(data, version: version) }
             }
+            if step == .download { self.updateCancelled = false; self.updateDownload = process }
+            else { self.updateInstalling = false; self.updateInstall = process }
             process.terminationHandler = { finished in DispatchQueue.main.async {
+                finish()
                 if step == .download {
                     self.updateDownload = nil
                     if self.updateCancelled { self.updateEvent(["event": "cancelled"]) }
                     else if finished.terminationStatus != 0 { self.updateEvent(["event": "failed"]) }
-                } else if finished.terminationStatus != 0 {
-                    // Still here: the update didn't go through and the old version is back. Bring the work window back.
+                    return
+                }
+                self.updateInstall = nil
+                guard finished.terminationStatus != 0 else { return }
+                if self.updateInstalling {
+                    // Still here after the install started: it didn't go through and the old version is back.
                     self.open()
                     let alert = NSAlert(); alert.messageText = L("更新没有完成，现在用的还是原来的版本。"); alert.beginSheetModal(for: self.window)
                 }
             }}
             do { try process.run() } catch {
-                if step == .download { self.updateDownload = nil; self.updateEvent(["event": "failed"]) } else { self.open() }
+                finish()
+                if step == .download { self.updateDownload = nil } else { self.updateInstall = nil }
+                self.updateEvent(["event": "failed"])
             }
         }
     }
-    private func readUpdateOutput(_ data: Data) {
+    private func readUpdateOutput(_ data: Data, version: String) {
         updateOutput.append(data)
         if updateOutput.count > 65536 { updateOutput.removeAll() }   // the updater writes short lines; never buffer more
         while let newline = updateOutput.firstIndex(of: 0x0A) {
             let line = updateOutput.subdata(in: updateOutput.startIndex..<newline)
             updateOutput.removeSubrange(updateOutput.startIndex...newline)
-            if let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { updateEvent(event) }
+            guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            switch event["event"] as? String {
+            case "ready": updateEvent(event); runUpdate(.install, version: version)   // downloaded: install when idle
+            case "installing": updateInstalling = true; showUpdating(version)
+            default: if !updateInstalling { updateEvent(event) }
+            }
         }
     }
     private func showUpdating(_ version: String) {

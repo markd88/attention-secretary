@@ -91,6 +91,7 @@ function T(text, values = {}) {
 }
 // The app's updater reads one JSON event per line instead of the terminal's words (`--progress`).
 let progressEvents = false;
+process.stdout.on("error", () => { progressEvents = false; });   // the app that read the events has closed
 function emit(event) { if (progressEvents) process.stdout.write(JSON.stringify(event) + "\n"); }
 function say(text) { if (!progressEvents) process.stdout.write((spinning ? "\r\x1b[K" : "") + text + "\n"); }
 // A spinner for the slow steps, so the terminal doesn't look stuck. It runs in its own tiny process because most of
@@ -280,18 +281,20 @@ function localGet(endpoint,route) {
     request.on("close",()=>clearTimeout(timer));request.on("error",reject);
   });
 }
-async function waitUntilIdle() {
+// limit: seconds to wait (the terminal's update gives up after 10 minutes). The app's automatic install waits as long
+// as it takes, but only for the background it started with: if that one is gone (the user quit), nothing is installed.
+async function waitUntilIdle(limit=600, onWait=null) {
   const file=path.join(DATA,"runtime","endpoint.json");
-  if(!fs.existsSync(file))return;
+  if(!fs.existsSync(file)){if(limit===Infinity)throw Error("The background stopped; not installing now");return;}
   const endpoint=readEndpoint(file),identity=await localGet(endpoint,"/v1/identity");
   if(identity.boot_id!==endpoint.boot_id || identity.pid!==endpoint.pid)throw Error("Local instance identity changed");
-  for(let waited=0;waited<600;waited+=5){
+  for(let waited=0;limit===Infinity || waited<limit;waited+=5){
     const data=await localGet(endpoint,"/v1/terminals");
     if(!Array.isArray(data.terminals))throw Error("Malformed terminal status");
     const status=await localGet(endpoint,"/v1/status");
     if(!Array.isArray(status.runs))throw Error("Malformed run status");
     if(!data.terminals.some(t=>t.open && (!t.idle || t.queued || t.user_draft_pending || t.awaiting_submit)) && !status.runs.some(r=>['queued','running'].includes(r.state) && !data.terminals.some(t=>t.run_id===r.run_id && t.idle)))return;
-    if(waited===0)say(T("秘书或执行者正在工作，等它们忙完这一轮再更新 …"));
+    if(waited===0){say(T("秘书或执行者正在工作，等它们忙完这一轮再更新 …"));if(onWait)onWait();}
     await new Promise(r=>setTimeout(r,5000));
   }
   failTagged("wait_idle", "wait_timeout", T("等了 10 分钟它们还在忙，这次先不更新。稍后再运行一次。"));
@@ -604,12 +607,17 @@ async function closeOldWindow(pids, alive=pid=>{try{process.kill(pid,0);return t
   for(const pid of pids){try{process.kill(pid,"SIGTERM");}catch{}}
   for(let waited=0;waited<5000 && pids.some(alive);waited+=200)await new Promise(resolve=>setTimeout(resolve,200));
 }
-function bundleOperations(current) {
+// waitForever: the app's automatic install, which waits for the secretary to be idle however long that takes and
+// says when it starts (the app covers its window only then).
+function bundleOperations(current, {waitForever=false}={}) {
   let oldWindow=[];
   return {
     journal,compatible:schemaCompatible,fingerprint:bundleFingerprint,
     backupReason:"replace",
-    async beforeReplace(){if(current){ownedPlist(current);await waitUntilIdle();oldWindow=windowProcesses(current);await stop(current);}},
+    async beforeReplace(){if(current){ownedPlist(current);
+      await waitUntilIdle(waitForever?Infinity:600,()=>emit({event:"waiting"}));
+      emit({event:"installing"});
+      oldWindow=windowProcesses(current);await stop(current);}},
     copy(source,dest){if(!run("/usr/bin/ditto",[source,dest],{timeout:120000}).ok)throw Error("Copy failed");},
     move(source,dest){fs.renameSync(source,dest);},
     verify(app){if(!run("/usr/bin/codesign",["--verify","--deep","--strict",app],{timeout:30000}).ok)throw Error("Staged signature failed");},
@@ -625,11 +633,11 @@ async function rollbackBundle(previous,target,backup,ops) {
   return replaceBundle(previous,target,backup,ops);
 }
 // Put a verified app in place of the installed one (stopping and backing up the old one) and start it.
-async function replaceInstalled(fresh, current) {
+async function replaceInstalled(fresh, current, options={}) {
   const target = path.join(current ? path.dirname(current) : targetDir(), APP_NAME);
   fs.mkdirSync(BACKUPS,{recursive:true,mode:0o700});
   const backup=path.join(BACKUPS,`Attention-${current?appVersion(current):"new"}-${Date.now()}.app`);
-  const ops=bundleOperations(current),record=ops.journal;
+  const ops=bundleOperations(current, options),record=ops.journal;
   // The spinner follows the transaction: installing, then starting the new copy.
   ops.journal=state=>{record(state);emit({event:"phase",phase:state.phase});if(state.phase==="starting")spin(T("正在启动 Attention …"));};
   spin(T("正在安装到 {path} …",{path:path.dirname(target)}));
@@ -679,7 +687,7 @@ async function installDownloaded(version) {
   const fresh = downloadedUpdate(version);
   if (!newer(version, appVersion(current))) throw Error("The downloaded update is not newer than the installed app");
   ensureTransactionSettled();
-  await replaceInstalled(fresh, current);
+  await replaceInstalled(fresh, current, {waitForever: true});
   fs.rmSync(UPDATES, {recursive:true, force:true});
 }
 async function install(version, mustBeNewer,fromApp=false) {
@@ -797,4 +805,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(error => {emit({event:"failed",message:error.message});process.stderr.write("✗ "+error.message+"\n");process.exitCode=1;});
-else module.exports = { downloadUpdate, downloadedUpdate, installDownloaded, installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint, windowProcesses, closeOldWindow };
+else module.exports = { downloadUpdate, downloadedUpdate, installDownloaded, waitUntilIdle, installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint, windowProcesses, closeOldWindow };

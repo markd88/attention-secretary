@@ -475,29 +475,34 @@
     });
   }
   let updateNote = "";  // the result of the last t("检查更新") click
-  // Updating from the app: the Mac app downloads the new version in the background and reports progress here
-  // (ddUpdateEvent); once it's ready, 重启并更新 installs it. Nothing covers the window until the user restarts.
+  // Updating from the app: 更新 downloads the new version in the background (progress here, via ddUpdateEvent); once
+  // it's downloaded the Mac app installs it by itself as soon as the secretary is idle. Only that covers the window.
   let updateProgress = null;  // {state: "downloading"|"verifying"|"failed", received, total, message}
   const inApp = () => !!window.webkit?.messageHandlers?.updateApp;
   window.ddUpdateEvent = event => {
     if(event.event === "progress") updateProgress = {state: event.received >= event.total ? "verifying" : "downloading", received: event.received, total: event.total};
     else if(event.event === "failed") updateProgress = {state: "failed", message: event.message || updateProgress?.message || ""};
     else if(event.event === "ready") { updateProgress = null; if(status?.service?.update) status.service.update.downloaded = true; }
-    else if(event.event === "cancelled" || event.event === "up_to_date") updateProgress = null;
+    else if(event.event === "cancelled" || event.event === "up_to_date" || event.event === "waiting") updateProgress = null;
     else return;
     if(status?.service) renderVersion(status.service);
   };
+  let installAsked = false;
   function updateState(update) {
     if(!update.latest) return null;
     if(updateProgress) return updateProgress.state;
-    return update.downloaded ? "ready" : "available";
+    if(!update.downloaded) return "available";
+    // Downloaded earlier (the app was reopened meanwhile): make sure the install is waiting for idle. The app runs
+    // one install at a time, so asking again is harmless.
+    if(inApp() && !installAsked) { installAsked = true; window.webkit.messageHandlers.installUpdate.postMessage(update.latest); }
+    return "ready";
   }
   function renderVersion(service) {
     $("app-version").textContent = t("版本 {v}",{v: service.version || "—"});
     const update = service.update || {}, line = $("update-line"), state = updateState(update);
     const percent = updateProgress?.total ? Math.floor(100 * updateProgress.received / updateProgress.total) : 0;
     // Wherever the user is: the download's percentage, then 新 once it's ready to install.
-    const badge = state === "downloading" ? percent + "%" : state === "verifying" || state === "ready" ? t("新") : "";
+    const badge = state === "downloading" ? percent + "%" : "";
     const about = document.querySelector('nav [data-page="about"]');
     if(about.dataset.badge !== badge) { about.dataset.badge = badge; about.classList.toggle("has-badge", !!badge); }
     const key = JSON.stringify([lang, update.latest, update.published, updateNote, state, percent, updateProgress?.message]);
@@ -517,8 +522,7 @@
       card.append(node("p", state === "verifying" ? t("正在核对安装包…") : updateProgress.total ? t("{p}% · {a} / {b} MB",{p: percent, a: mb(updateProgress.received), b: mb(updateProgress.total)}) : t("正在连接…"),"subtle"));
       if(state === "downloading") card.append(button(t("取消"),() => send("cancelUpdate", "")));
     } else if(state === "ready") {
-      card.append(node("strong",t("{v} 已准备好",{v: update.latest})), node("p",t("随时可以重启完成更新。"),"subtle"));
-      if(inApp()) { const restart = button(t("重启并更新"),() => send("installUpdate", update.latest),true); restart.classList.add("primary"); card.append(restart); }
+      card.append(node("strong",t("{v} 下载好了",{v: update.latest})), node("p",t("秘书空闲时会自动更新。"),"subtle"));
     } else if(state === "failed") {
       card.append(node("strong",t("下载没有完成")), node("p",updateProgress.message || t("检查一下网络，再试一次。"),"subtle"));
       card.append(button(t("重试"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));

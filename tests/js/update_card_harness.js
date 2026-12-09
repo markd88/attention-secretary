@@ -28,6 +28,10 @@ window.ddUpdateEvent({event:'progress',received:5,total:10});
 window.ddUpdateEvent({event:'failed',message:'HTTP 503'});
 assert.match(text(line),/下载没有完成 \| HTTP 503/);
 window.ddUpdateEvent({event:'ready',version:'0.1.6'});
-assert.match(text(line),/0\.1\.6 已准备好.*重启并更新/); assert.equal(about.dataset.badge,'新');
-find('重启并更新').click(); assert.deepEqual(sent.at(-1),['installUpdate','0.1.6']);
-console.log('update card: download progress, cancel, failure, ready, restart to update');
+// Downloaded: one line, no button; the install starts by itself (the app waits for the secretary to be idle).
+assert.match(text(line),/0\.1\.6 下载好了 \| 秘书空闲时会自动更新。/); assert.equal(find('重启并更新'),undefined);
+assert.equal(about.dataset.badge,'');
+assert.deepEqual(sent.filter(([name])=>name==='installUpdate'),[['installUpdate','0.1.6']]);
+window.ddUpdateEvent({event:'waiting'}); api.renderVersion(status.service);
+assert.equal(sent.filter(([name])=>name==='installUpdate').length,1,'asked once');
+console.log('update card: download progress, cancel, failure, downloaded, installs by itself');
