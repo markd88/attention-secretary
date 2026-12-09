@@ -1278,9 +1278,16 @@
     const response=await api(route),blob=await response.blob(),url=URL.createObjectURL(blob);
     const link=document.createElement("a");link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
   }
+  // Exported: say where it went, in place of the row's "Markdown 文件", for a few seconds.
+  window.ddExported = path => {
+    const sub = $("export-sub"), shown = String(path).replace(/^\/Users\/[^/]+(?=\/|$)/,"~");
+    sub.textContent = t("已导出到 {path}",{path: shown}); sub.title = String(path); sub.classList.add("done");
+    clearTimeout(sub.fade);
+    sub.fade = setTimeout(() => { sub.textContent = t("Markdown 文件"); sub.title = ""; sub.classList.remove("done"); }, 8000);
+  };
   $("export-readable").addEventListener("click",()=>{
     if(window.webkit?.messageHandlers?.exportLedger)window.webkit.messageHandlers.exportLedger.postMessage({});
-    else saveDownload("/v1/ledger/export","secretary-ledger.md").catch(error=>announce(error.message));
+    else saveDownload("/v1/ledger/export","secretary-ledger.md").then(()=>window.ddExported("secretary-ledger.md")).catch(error=>announce(error.message));
   });
   // Settings save themselves: shortly after you stop typing, and when you leave the field.
   function autosave(field, statusId, delay, save) {

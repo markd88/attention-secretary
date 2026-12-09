@@ -80,3 +80,12 @@ def test_web_and_native_have_no_retired_handlers():
     assert "/v1/ledger/export" in web and "/v1/ledger/export" in client
     for element in ("backup-data", "restore-backup", "show-archived", "archived-items"):
         assert element not in web
+
+
+def test_a_finished_export_says_where_the_file_went():
+    """User feedback 2026-12-08: exporting showed nothing afterwards."""
+    shell = (ROOT / "native/WorkWindow.swift").read_text()
+    saved = shell.split('if message.name == "exportLedger"', 1)[1].split('if message.name == "openExecution"', 1)[0]
+    assert saved.index("data.write(to: selected") < saved.index("window.ddExported")   # only after the file is written
+    web = (ROOT / "src/attention/resources/web/secretary.js").read_text()
+    assert "window.ddExported = path =>" in web and 't("已导出到 {path}"' in web

@@ -131,7 +131,13 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
                 let panel = NSSavePanel(); panel.nameFieldStringValue = "secretary-ledger.md"
                 panel.beginSheetModal(for: self.window) { response in
                     guard response == .OK, let selected = panel.url else { return }
-                    do { try data.write(to: selected, options: .atomic) }
+                    do {
+                        try data.write(to: selected, options: .atomic)
+                        // Say where it went: the page shows it in place of the row's "Markdown 文件" for a few seconds.
+                        if let json = try? JSONSerialization.data(withJSONObject: [selected.path]), let text = String(data: json, encoding: .utf8) {
+                            self.web.evaluateJavaScript("window.ddExported && window.ddExported(\(text)[0]);", completionHandler: nil)
+                        }
+                    }
                     catch {
                         let alert = NSAlert(); alert.messageText = L("无法写入选择的位置。")
                         alert.beginSheetModal(for: self.window)
