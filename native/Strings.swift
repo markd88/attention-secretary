@@ -37,7 +37,7 @@ let englishStrings: [String: String] = [
     "关闭工作窗口": "Close work window",
     "退出 Attention": "Quit Attention",
     "退出 Attention？": "Quit Attention?",
-    "退出会停止秘书和 Attention 管理的执行任务；已保存记录保留。未保存的生成内容可能中断。": "Quitting stops the secretary and Attention-managed tasks. Saved records are kept; unsaved generation may be interrupted.",
+    "秘书和正在跑的任务会停下，记录都会保留。": "The secretary and running tasks will stop. Your records are kept.",
     "后台停止未确认，Attention 尚未退出。请重试。": "Background stop is unconfirmed. Attention has not quit; please retry.",
     "后台工作已停止，记录仍可查看": "Background work stopped; saved records remain available",
     "窗口已关闭，后台工作没有停止": "Window closed; background work continues",

@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--quit-after-snapshot") {return .terminateNow} // isolated capture must not stop its test Host
         if quitting {return .terminateCancel}
         let alert=NSAlert();alert.messageText=L("退出 Attention？")
-        alert.informativeText=L("退出会停止秘书和 Attention 管理的执行任务；已保存记录保留。未保存的生成内容可能中断。")
+        alert.informativeText=L("秘书和正在跑的任务会停下，记录都会保留。")
         alert.addButton(withTitle:L("退出 Attention"));alert.addButton(withTitle:L("取消"))
         guard alert.runModal() == .alertFirstButtonReturn else {return .terminateCancel}
         quitting=true
