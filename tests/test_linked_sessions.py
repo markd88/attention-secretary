@@ -1,6 +1,7 @@
 """Taking over a session the user started elsewhere: link it to a todo, then reopen it with the user's own config."""
 import asyncio
 import json
+import re
 import sys
 import time
 
@@ -85,7 +86,8 @@ def test_user_reopens_the_linked_session_with_their_own_config(office):
     execution_id = link(host, context, item)["result"]["execution_id"]
     asyncio.run(host.reopen_execution_terminal(USER, execution_id))
     end = time.time() + 10
-    while time.time() < end and "CWD=" not in screen(host, execution_id):
+    # Wait for the whole CWD line: on a slow CI Mac "CWD=" can arrive before the rest of the path.
+    while time.time() < end and not re.search(r"CWD=[^\r\n]*[\r\n]", screen(host, execution_id)):
         host.terminals.poll()
         time.sleep(0.05)
     text = screen(host, execution_id)
