@@ -217,7 +217,7 @@ window.ATTENTION_STRINGS = {
     "改用 {tool} 继续": "Continue with {tool}",
     "新任务用": "New tasks use",
     "做了一部分": "Did part of it",
-    "跟秘书说说": "Tell the secretary",
+    "说说进展 →": "Tell how it went →",
     "关于「{title}」：今天做了": "About \"{title}\": today I did ",
     // today's list
     "标记这件事": "Mark this",

@@ -122,3 +122,14 @@ def test_todays_check_follows_the_item():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "follow the item" in result.stdout
+
+
+def test_did_part_of_it_goes_straight_to_the_secretary():
+    """User feedback 2026-12-09: the secretary needs to know how far it got, and the moment is right after marking."""
+    from pathlib import Path
+    web = (Path(__file__).resolve().parents[1] / "src/attention/resources/web/secretary.js").read_text()
+    choose = web.split("const choose = (label,state) =>", 1)[1].split("choices.append(", 1)[0]
+    assert choose.index("await markToday(entry,state)") < choose.index('if(state === "progress") tellProgress(entry.text)')
+    tell = web.split("function tellProgress(title) {", 1)[1].split("\n  }", 1)[0]
+    assert 'openTerminal("secretary")' in tell and '关于「{title}」：今天做了' in tell and "\\r" not in tell   # typed, not sent
+    assert 't("说说进展 →")' in web and 'node("span",t("做了一部分")' not in web                            # ◐ says it

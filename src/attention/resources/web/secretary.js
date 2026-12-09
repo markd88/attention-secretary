@@ -163,6 +163,11 @@
     });
     return result;
   }
+  // Prefilled, not sent: the user finishes the sentence and presses Return themselves.
+  function tellProgress(title) {
+    openTerminal("secretary");
+    inputs.append("secretary","\x1b[200~"+t("关于「{title}」：今天做了",{title})+"\x1b[201~");
+  }
   function summaryEntries(root, value, fallback) {
     // Each entry is an item: show the item's own title and, under it, its next step.
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
@@ -188,11 +193,10 @@
       text.addEventListener("click",() => openItem(entry.item_id));
       line.append(circle,text);
       if(mark?.state === "progress") {
-        line.append(node("span",t("做了一部分"),"today-tag"));
-        // Saying how far it got is for the secretary, which can ask back; otherwise it asks once in the evening.
-        const tell = node("button",t("跟秘书说说"),"link-button today-tell"); tell.type = "button";
-        tell.addEventListener("click",() => { openTerminal("secretary");
-          inputs.append("secretary","\x1b[200~"+t("关于「{title}」：今天做了",{title})+"\x1b[201~"); });
+        // ◐ says "did part of it"; the words stay for hovering and screen readers. More can be told any time.
+        circle.title = t("做了一部分"); circle.setAttribute("aria-label",t("做了一部分") + " · " + t("撤销"));
+        const tell = node("button",t("说说进展 →"),"today-tell"); tell.type = "button";
+        tell.addEventListener("click",() => tellProgress(title));
         line.append(tell);
       }
       const wrap = node("div","","today-entry"); wrap.append(line);
@@ -210,6 +214,9 @@
               if(state === "skip") { todayUndo.item = entry.item_id; clearTimeout(todayUndo.timer);
                 todayUndo.timer = setTimeout(() => { todayUndo.item = null; signatures.delete("today-items"); renderToday(); },5000); }
               await markToday(entry,state);
+              // Did part of it: what got done is what lets the secretary help, and it's freshest now. Straight to the
+              // secretary with the start of the sentence typed; going back to 今日 is one click if there's nothing to say.
+              if(state === "progress") tellProgress(entry.text);
             } catch(error) { announce(error.message); }
           }); return b; };
         choices.append(choose("做完了","done"),choose("做了一部分","progress"),choose("今天不做","skip"));
