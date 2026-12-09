@@ -67,7 +67,8 @@ def _event_text(events) -> str:
         elif event.kind == "user.feedback":
             verdict = {"right": "对，今天该做", "not_today": "今天不做（今天别再排回来）",
                        "progress": "做了一部分（先别打断用户问细节；用户可能会来说，否则傍晚 Host 会提醒你统一问一次）",
-                       "undo": "撤销了刚才的标记"}.get(payload.get("verdict"), "今天不做")
+                       "undo": "撤销了刚才的标记",
+                       "put_back": "放回今天（今天要做，排回今日列表）"}.get(payload.get("verdict"), "今天不做")
             body = f"用户在首页对今日事项的反馈（来自用户本人的按钮）：「{str(payload.get('text', ''))[:200]}」→ {verdict}"
             if payload.get("note"):
                 body += f"；进展：{str(payload['note'])[:300]}（据此更新这个事项的 summary 和 next_action）"
@@ -126,7 +127,7 @@ def _event_message(events, now, title_of=lambda execution_id: None) -> tuple[str
         elif event.kind == "user.message":
             shown.append("💬 " + tr("新消息：") + " ".join(str(payload.get("text", "")).split())[:30])
         elif event.kind == "user.feedback":
-            label = {"progress": "你在首页标了推进了：", "undo": "你在首页撤销了标记：", "right": "你在首页确认了：" }.get(payload.get("verdict"), "你在首页标了今天不做：")
+            label = {"progress": "你在首页标了推进了：", "undo": "你在首页撤销了标记：", "right": "你在首页确认了：", "put_back": "你在首页放回了今天：" }.get(payload.get("verdict"), "你在首页标了今天不做：")
             shown.append("👆 " + tr(label) + str(payload.get("text", ""))[:24])
         elif event.source == "timer":
             shown.append("⏰ " + tr("提醒：") + " ".join(str(payload.get("purpose", "")).split())[:30])

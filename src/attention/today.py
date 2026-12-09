@@ -15,7 +15,7 @@ MARKS_KEY = "today_marks"
 ANNOUNCED_KEY = "today_announced_day"
 EVENING_KEY = "today_evening_asked"
 EVENING_HOUR = 18  # the secretary asks once about partly done items at the first check from 18:00
-STATES = {"done", "progress", "skip"}
+STATES = {"done", "progress", "skip", "back"}   # back: put back on today's list after 今天不做
 
 
 def day_key(now: datetime) -> str:

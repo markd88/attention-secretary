@@ -91,6 +91,7 @@ EN = {
     "未知": "unknown",
     "你在首页标了推进了：": "You marked progress on: ",
     "你在首页撤销了标记：": "You undid your mark on: ",
+    "你在首页放回了今天：": "You put this back on today: ",
     "你在首页确认了：": "You confirmed: ",
     "核对上次没确认的消息": "Checking earlier messages that weren't confirmed",
     "执行者": "Executor",

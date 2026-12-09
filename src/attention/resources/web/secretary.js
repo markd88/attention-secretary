@@ -137,11 +137,13 @@
   // Today's list. Each entry comes from an item. A circle in front opens three choices: done (completes the
   // item), made progress (with an optional note) and not today. Done and in-progress entries stay, dimmed, at the
   // bottom; not-today ones leave, with a few seconds to undo, and wait in "今天不做的" at the end to be put back.
-  const todayUndo = {item:null, timer:null};
-  let todayChoicesFor = null;  // the entry whose three choices are open
+  let todayChoicesFor = null;  // {id, step}: the row whose small menu is open, and which step it is on
   async function markToday(entry, state, note="") {
     const result = await json("/v1/home/today",{item_id:entry.item_id,text:entry.text,state,note});
-    office.today_marks = result.marks; signatures.delete("today-items"); renderToday();
+    office.today_marks = result.marks;
+    // 做完了, or leaving it, changes the item itself (its ✓ here follows the item): bring the items up to date before
+    // drawing, so the row never shows its old state (and a menu that follows the change isn't dropped).
+    try { await afterItemsChanged(); } finally { signatures.delete("today-items"); renderToday(); }
   }
   function renderToday() {
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
@@ -149,35 +151,41 @@
     // or restored somewhere else, redraws the list.
     const ids = [...(office.home.today || []).map(entry => entry.item_id), ...Object.keys(office.today_marks || {})];
     const shown = ids.map(id => known.find(item => item.id === id)).filter(Boolean).map(item => [item.id,item.title,item.next_action,item.stage]);
-    renderOnce("today-items",{today:office.home.today,marks:office.today_marks || {},undo:todayUndo.item,lang,shown},
+    renderOnce("today-items",{today:office.home.today,marks:office.today_marks || {},lang,shown},
       (root,value) => summaryEntries(root,value,t("今天的安排还没有形成。")));
   }
   // Today's ✓ follows the item itself: done wherever it was marked done (here, its details, the secretary), and not
-  // done once it's restored. 做了一部分 and 今天不做 are today's own marks.
+  // done once it's restored. 做了一部分 and 今天不做 are today's own marks; 放回今天 ("back") reads as unmarked.
   function effectiveMarks(marks, itemOf, ids) {
     const result = {};
     ids.forEach(id => {
       const mark = marks[id], item = itemOf(id);
       if(item?.stage === "completed") result[id] = {...(mark || {}), state: "done"};
-      else if(mark && !(mark.state === "done" && item)) result[id] = mark;
+      else if(mark && mark.state !== "back" && !(mark.state === "done" && item)) result[id] = mark;
     });
     return result;
   }
   // Prefilled, not sent: the user finishes the sentence and presses Return themselves.
   function tellProgress(title) {
-    openTerminal("secretary");
+    showPage("terminal"); openTerminal("secretary");
     inputs.append("secretary","\x1b[200~"+t("关于「{title}」：今天做了",{title})+"\x1b[201~");
+  }
+  // What came of a done item, told to the secretary, which keeps it as the item's 结果.
+  function tellResult(title) {
+    showPage("terminal"); openTerminal("secretary");
+    inputs.append("secretary","\x1b[200~"+t("关于「{title}」：结果是",{title})+"\x1b[201~");
   }
   function summaryEntries(root, value, fallback) {
     // Each entry is an item: show the item's own title and, under it, its next step.
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
     const itemOf = id => known.find(item => item.id === id);
-    const marks = effectiveMarks(value.marks || {}, itemOf, [...value.today.map(entry => entry.item_id), ...Object.keys(value.marks || {})]);
-    // Entries the secretary has since dropped still show if the user already finished or moved them today.
+    const raw = value.marks || {};
+    const marks = effectiveMarks(raw, itemOf, [...value.today.map(entry => entry.item_id), ...Object.keys(raw)]);
+    // Entries the secretary has since dropped still show if the user marked them today (finished, moved, put back).
     const listed = new Set(value.today.map(entry => entry.item_id));
     // A task the user deleted leaves today's list at once, without waiting for the secretary to republish it.
     const present = entry => !office?.items || Boolean(itemOf(entry.item_id));
-    const entries = [...value.today, ...Object.entries(marks).filter(([id,mark]) => !listed.has(id) && mark.text)
+    const entries = [...value.today, ...Object.entries(raw).filter(([id,mark]) => !listed.has(id) && mark.text)
       .map(([item_id,mark]) => ({item_id,text:mark.text}))].filter(present);
     const open = entries.filter(entry => !marks[entry.item_id]);
     const handled = entries.filter(entry => ["done","progress"].includes(marks[entry.item_id]?.state));
@@ -186,7 +194,7 @@
     const row = entry => {
       const mark = marks[entry.item_id], line = node("div","","record today-row" + (mark ? " today-" + mark.state : ""));
       const circle = node("button",mark?.state === "done" ? "✓" : mark?.state === "progress" ? "◐" : "","today-check"); circle.type = "button";
-      circle.setAttribute("aria-label",mark ? t("撤销") : t("标记这件事"));
+      circle.setAttribute("aria-label",mark?.state === "done" ? t("做完了") : mark?.state === "progress" ? t("做了一部分") : t("标记这件事"));
       const item = itemOf(entry.item_id), title = item?.title || entry.text;
       entry = {...entry, text: title};
       const text = node("button",title,"today-text"); text.type = "button";
@@ -194,7 +202,7 @@
       line.append(circle,text);
       if(mark?.state === "progress") {
         // ◐ says "did part of it"; the words stay for hovering and screen readers. More can be told any time.
-        circle.title = t("做了一部分"); circle.setAttribute("aria-label",t("做了一部分") + " · " + t("撤销"));
+        circle.title = t("做了一部分");
         const tell = node("button",t("说说进展 →"),"today-tell"); tell.type = "button";
         tell.addEventListener("click",() => tellProgress(title));
         line.append(tell);
@@ -205,52 +213,53 @@
         const next = node("p","","today-next"); next.title = item.next_action;
         next.append(inlineMarkdown(t("下一步：{text}",{text:item.next_action}))); copyableInline(next); wrap.append(next);
       }
-      const showChoices = () => {
+      // The circle always opens the same menu: today's states, the current one highlighted, and 还没做 once marked.
+      // Choosing another state switches to it (leaving 做完了 reopens the item). After 做了一部分 the same spot asks
+      // whether to say how far it got ("tell").
+      const showChoices = step => {
+        wrap.querySelector(".today-choices")?.remove();
+        todayChoicesFor = {id: entry.item_id, step};
         const choices = node("div","","today-choices");
-        const choose = (label,state) => { const b = node("button",t(label)); b.type = "button";
-          b.addEventListener("click",async () => {
-            todayChoicesFor = null;
-            try {
-              if(state === "skip") { todayUndo.item = entry.item_id; clearTimeout(todayUndo.timer);
-                todayUndo.timer = setTimeout(() => { todayUndo.item = null; signatures.delete("today-items"); renderToday(); },5000); }
-              await markToday(entry,state);
-              // Did part of it: what got done is what lets the secretary help, and it's freshest now. Straight to the
-              // secretary with the start of the sentence typed; going back to 今日 is one click if there's nothing to say.
-              if(state === "progress") tellProgress(entry.text);
-            } catch(error) { announce(error.message); }
-          }); return b; };
-        choices.append(choose("做完了","done"),choose("做了一部分","progress"),choose("今天不做","skip"));
+        const close = () => { todayChoicesFor = null; };
+        const choose = (label, action, current = false) => { const b = node("button",t(label),current ? "current" : undefined); b.type = "button";
+          if(current) b.setAttribute("aria-pressed","true");
+          b.addEventListener("click",async () => { try { await action(); } catch(error) { announce(error.message); } }); return b; };
+        const set = (state, then = close) => async () => {
+          if(mark?.state === state) { close(); wrap.querySelector(".today-choices")?.remove(); return; }
+          then(); await markToday(entry,state);
+        };
+        if(step === "tell") choices.append(
+          choose("说说做到哪了 →",async () => { close(); signatures.delete("today-items"); renderToday(); tellProgress(title); }),
+          choose("先不说",async () => { close(); signatures.delete("today-items"); renderToday(); }));
+        else {
+          choices.append(
+            choose("做完了",set("done"),mark?.state === "done"),
+            choose("做了一部分",set("progress",() => { todayChoicesFor = {id: entry.item_id, step: "tell"}; }),mark?.state === "progress"),
+            choose("今天不做",set("skip"),mark?.state === "skip"));
+          if(mark) choices.append(choose("还没做",set("clear")));
+        }
         wrap.append(choices);
       };
-      circle.addEventListener("click",async () => {
-        if(mark) { try { await markToday(entry,"clear"); } catch(error) { announce(error.message); } return; }
-        const open = wrap.querySelector(".today-choices");
-        if(open) { open.remove(); todayChoicesFor = null; return; }
-        todayChoicesFor = entry.item_id; showChoices();
+      circle.addEventListener("click",() => {
+        if(wrap.querySelector(".today-choices")) { wrap.querySelector(".today-choices").remove(); todayChoicesFor = null; return; }
+        showChoices("mark");
       });
-      // A redraw while the choices are open (the window refreshes every few seconds) shows them again; once the entry
-      // is marked some other way (its details, the secretary), they are done with.
-      if(todayChoicesFor === entry.item_id) { if(mark) todayChoicesFor = null; else showChoices(); }
+      // A redraw while a menu is open (the window refreshes every few seconds) shows it again; the "tell" step only
+      // while the row is still ◐.
+      if(todayChoicesFor?.id === entry.item_id) {
+        if(todayChoicesFor.step === "mark" || mark?.state === "progress") showChoices(todayChoicesFor.step); else todayChoicesFor = null;
+      }
       return wrap;
     };
     open.forEach(entry => root.append(row(entry)));
     handled.forEach(entry => root.append(row(entry)));
-    // Just skipped: a few seconds to take it back right here.
-    const recent = skipped.find(entry => entry.item_id === value.undo);
-    if(recent) {
-      const line = node("div","","record today-row today-undo");
-      line.append(node("span",t("已移出今天：{text}",{text:recent.text})));
-      const back = node("button",t("撤销"),"link-button"); back.type = "button";
-      back.addEventListener("click",async () => { todayUndo.item = null; try { await markToday(recent,"clear"); } catch(error) { announce(error.message); } });
-      line.append(back); root.append(line);
-    }
-    const later = skipped.filter(entry => entry.item_id !== value.undo);
-    if(later.length) {
-      const box = node("details","","today-skipped"); box.dataset.keep = "today-skipped"; box.append(node("summary",t("今天不做的 {n} 条",{n:later.length})));
-      later.forEach(entry => {
-        const line = node("div","","today-skipped-row"); line.append(node("span",entry.text));
+    // 今天不做 goes straight to the bottom, folded; 放回今天 puts it back on the list at once.
+    if(skipped.length) {
+      const box = node("details","","today-skipped"); box.dataset.keep = "today-skipped"; box.append(node("summary",t("今天不做的 {n} 条",{n:skipped.length})));
+      skipped.forEach(entry => {
+        const line = node("div","","today-skipped-row"); line.append(node("span",itemOf(entry.item_id)?.title || entry.text));
         const back = node("button",t("放回今天"),"link-button"); back.type = "button";
-        back.addEventListener("click",async () => { try { await markToday(entry,"clear"); } catch(error) { announce(error.message); } });
+        back.addEventListener("click",async () => { try { await markToday(entry,"back"); } catch(error) { announce(error.message); } });
         line.append(back); box.append(line);
       });
       root.append(box);
@@ -795,11 +804,19 @@
     look.addEventListener("click", () => openTerminal("secretary"));
     root.append(text, look);
   }
+  // The service's own state shares the notice with short confirmations (导出、删除、跳转): a refresh replaces or clears
+  // only what it put there itself, so a confirmation stays its few seconds.
+  let serviceNotice = "";
   function renderServiceNotice() {
     renderTrouble();
     // Work paused (an explicit stop, or an update that paused it) says so; it isn't a model problem.
-    if(status.service.work_stopped) { announce(t("工作已暂停。重新打开 Attention 就会继续。")); return; }
-    announce(status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。") : status.service.model_state === "disabled" ? t("秘书还没开始工作。重新打开 Attention 试试。") : status.service.model_state === "error" ? t("秘书上一轮没做完，你发的消息和记录都还在。看看「需要你拍板」里有没有要处理的。") : "");
+    const text = status.service.work_stopped ? t("工作已暂停。重新打开 Attention 就会继续。")
+      : status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。")
+      : status.service.model_state === "disabled" ? t("秘书还没开始工作。重新打开 Attention 试试。")
+      : status.service.model_state === "error" ? t("秘书上一轮没做完，你发的消息和记录都还在。看看「需要你拍板」里有没有要处理的。") : "";
+    if(text) announce(text);
+    else if(serviceNotice && $("notice").textContent === serviceNotice) announce("");
+    serviceNotice = text;
   }
   async function refresh() {
     if(refreshing) return;
@@ -860,7 +877,7 @@
     const time = group === "today" || group === "yesterday"
       ? when.toLocaleTimeString(locale(),{hour:"2-digit",minute:"2-digit"})
       : when.toLocaleDateString(locale(),{month:"numeric",day:"numeric"});
-    const more = moreMenu([[t("恢复"),() => restoreItem(item)],[t("删除"),() => deleteItem(item),"danger"]]);
+    const more = moreMenu([[t("补充结果"),() => tellResult(item.title)],[t("恢复"),() => restoreItem(item)],[t("删除"),() => deleteItem(item),"danger"]]);
     more.dataset.keep = "menu:" + item.id;
     row.append(title,node("span",time,"done-time"),more);
     return row;
@@ -1045,14 +1062,16 @@
       const moved = await json(`/v1/items/${encodeURIComponent(ident)}/tool`,{tool:other});
       await showExecutionTab(moved.terminal);
     }));
-    if(!open) menu.append(button(t("恢复"),async () => { await restoreItem(item); await openItem(ident); }));
+    if(!open) menu.append(button(t("补充结果"),() => { $("detail-dialog").close(); tellResult(item.title); }),
+                          button(t("恢复"),async () => { await restoreItem(item); await openItem(ident); }));
     const remove = button(t("删除"),() => deleteItem(item));
     remove.classList.add("danger"); menu.append(remove);
     if(data.task_session?.tool === "codex") meta.append(node("span","Codex","tag tool-tag"));
     meta.append(more); root.append(meta);
     // The next step, where the secretary also puts a conclusion and links the document that matters.
+    // A done item's next_action is its result: what came of it, in the secretary's words or the user's.
     if(item.next_action) {
-      const next = node("div","","detail-next-box"); next.append(node("span",t("下一步"),"detail-label"));
+      const next = node("div","","detail-next-box"); next.append(node("span",open ? t("下一步") : t("结果"),"detail-label"));
       const text = node("p"); text.append(inlineMarkdown(item.next_action)); copyableInline(text); next.append(text); root.append(next);
     }
     // The secretary is researching this on its own (or about to): show it, and let the user step in.

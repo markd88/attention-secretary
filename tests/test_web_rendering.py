@@ -124,12 +124,19 @@ def test_todays_check_follows_the_item():
     assert "follow the item" in result.stdout
 
 
-def test_did_part_of_it_goes_straight_to_the_secretary():
-    """User feedback 2026-12-09: the secretary needs to know how far it got, and the moment is right after marking."""
+def test_the_circle_always_opens_the_same_menu():
+    """User feedback 2026-12-09: ◐ opened a menu but ✓ undid at once. Now every state opens the same menu: 做完了 /
+    做了一部分 / 今天不做 with the current one highlighted, plus 还没做 once marked; after 做了一部分 the same spot asks
+    说说做到哪了 → or 先不说."""
     from pathlib import Path
     web = (Path(__file__).resolve().parents[1] / "src/attention/resources/web/secretary.js").read_text()
-    choose = web.split("const choose = (label,state) =>", 1)[1].split("choices.append(", 1)[0]
-    assert choose.index("await markToday(entry,state)") < choose.index('if(state === "progress") tellProgress(entry.text)')
+    menu = web.split("const showChoices = step =>", 1)[1].split("circle.addEventListener", 1)[0]
+    for label, state in (("做完了", "done"), ("做了一部分", "progress"), ("今天不做", "skip")):
+        assert f'choose("{label}",set("{state}"' in menu and f'mark?.state === "{state}")' in menu
+    assert 'if(mark) choices.append(choose("还没做",set("clear")));' in menu
+    assert 'choose("说说做到哪了 →"' in menu and "tellProgress(title)" in menu and 'choose("先不说"' in menu
+    click = web.split('circle.addEventListener("click",() => {', 1)[1].split("});", 1)[0]
+    assert "markToday" not in click                                                  # never acts straight away
     tell = web.split("function tellProgress(title) {", 1)[1].split("\n  }", 1)[0]
-    assert 'openTerminal("secretary")' in tell and '关于「{title}」：今天做了' in tell and "\\r" not in tell   # typed, not sent
-    assert 't("说说进展 →")' in web and 'node("span",t("做了一部分")' not in web                            # ◐ says it
+    assert 'openTerminal("secretary")' in tell and '关于「{title}」：今天做了' in tell   # typed, not sent
+    assert "todayUndo" not in web and 'markToday(entry,"back")' in web

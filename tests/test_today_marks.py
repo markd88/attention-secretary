@@ -45,7 +45,8 @@ def test_done_completes_the_item_and_undo_reopens_it(office):
     body = {"item_id": item["id"], "text": "整理话费票据，准备报销"}
     assert client.post("/v1/home/today", json={**body, "state": "done"}).json()["marks"][item["id"]]["state"] == "done"
     assert host.ledger.item(item["id"])["stage"] == "completed"
-    assert client.post("/v1/home/today", json={**body, "state": "clear"}).json()["marks"] == {}
+    marks = client.post("/v1/home/today", json={**body, "state": "clear"}).json()["marks"]   # 还没做
+    assert marks[item["id"]]["state"] == "back"                     # unmarked, and on today's list at once
     assert host.ledger.item(item["id"])["stage"] == "in_progress"   # back as it was
 
 
@@ -57,7 +58,7 @@ def test_restoring_a_done_item_takes_its_check_off_todays_list(office):
     done = host.ledger.item(item["id"])
     assert client.post(f"/v1/items/{item['id']}/restore", json={"expected_revision": done["revision"]}).status_code == 200
     assert host.ledger.item(item["id"])["stage"] == "in_progress"
-    assert item["id"] not in client.get("/v1/secretary").json()["today_marks"]
+    assert client.get("/v1/secretary").json()["today_marks"][item["id"]]["state"] == "back"   # unmarked, still listed
 
 
 def test_undoing_on_today_reopens_an_item_done_anywhere(office):
@@ -135,3 +136,51 @@ def test_the_secretary_is_asked_once_in_the_evening_about_partly_done_items(offi
     host.clock.now = lambda: evening
     assert marks.evening_followup() == ["整理话费票据"]
     assert marks.evening_followup() == []                 # once per day
+
+
+def test_putting_back_keeps_it_on_todays_list_and_tells_the_secretary(office):
+    """User feedback 2026-12-09: 放回今天 made the item vanish until the secretary listed it again a few seconds later."""
+    host, client, item = office
+    body = {"item_id": item["id"], "text": "整理话费票据"}
+    client.post("/v1/home/today", json={**body, "state": "skip"})
+    marks = client.post("/v1/home/today", json={**body, "state": "back"}).json()["marks"]
+    assert marks[item["id"]]["state"] == "back" and marks[item["id"]]["text"] == "整理话费票据"   # shown at once
+    assert feedback(host)[-1]["verdict"] == "put_back"
+    assert host.ledger.item(item["id"])["stage"] == "in_progress"
+
+
+def test_a_done_items_result_can_be_written_later(office):
+    """补充结果: the user tells the secretary what came of a done item; it goes into next_action, shown as 结果."""
+    host, client, item = office
+    client.post("/v1/home/today", json={"item_id": item["id"], "text": "整理话费票据", "state": "done"})
+    done = host.ledger.item(item["id"])
+    host._ensure_secretary()
+    with host.store.transaction() as connection:   # the secretary's turn that writes it
+        connection.execute(
+            "INSERT INTO runs(run_id,goal_id,role,grant_id,fence,state,cwd,purpose,profile_id,input_event_ids_json,created_at) "
+            "VALUES ('r-main','__office__','main','__office__',1,'running','/tmp','t','p','[]',?)", (host.clock.now().isoformat(),))
+    ref = Inbox(host.store).receive_user_message("结果是报销了 86 元", USER)
+    updated = host.ledger.update_item(item["id"], {"next_action": "报销了 86 元"}, done["revision"],
+                                      ActorContext(kind="main", actor_id="main", run_id="r-main"), [ref])
+    assert updated["stage"] == "completed" and updated["next_action"] == "报销了 86 元"
+
+
+@pytest.mark.parametrize("state", ["progress", "skip"])
+def test_a_done_item_can_be_switched_straight_to_another_state(office, state):
+    """The circle's menu is the same in every state: choosing 做了一部分 or 今天不做 on a ✓ reopens the item first."""
+    host, client, item = office
+    body = {"item_id": item["id"], "text": "整理话费票据"}
+    client.post("/v1/home/today", json={**body, "state": "done"})
+    marks = client.post("/v1/home/today", json={**body, "state": state}).json()["marks"]
+    assert marks[item["id"]]["state"] == state
+    assert host.ledger.item(item["id"])["stage"] == "in_progress"
+
+
+def test_restoring_an_item_skipped_today_and_done_elsewhere_puts_it_back_unmarked(office):
+    host, client, item = office
+    client.post("/v1/home/today", json={"item_id": item["id"], "text": "整理话费票据", "state": "skip"})
+    ref = Inbox(host.store).receive_user_message("做完了", USER)
+    done = host.ledger.update_item(item["id"], {"stage": "completed"}, item["revision"], USER, [ref])
+    client.post(f"/v1/items/{item['id']}/restore", json={"expected_revision": done["revision"]})
+    assert client.get("/v1/secretary").json()["today_marks"][item["id"]]["state"] == "back"
+

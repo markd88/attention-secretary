@@ -52,7 +52,7 @@ class TodayMark(BaseModel):
     model_config = ConfigDict(extra="forbid")
     item_id: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=4000)
-    state: Literal["done", "progress", "skip", "clear"]
+    state: Literal["done", "progress", "skip", "back", "clear"]
     note: str = Field(default="", max_length=500)
 
 
@@ -353,12 +353,14 @@ def mount_secretary_api(app, host, auth):
                                                [from_today(stage)])
 
         try:
+            # Today's ✓ follows the item: leaving 做完了 for any other state (还没做, 做了一部分, 今天不做) reopens it,
+            # the same as 恢复 on the 已完成 page, wherever it was done.
+            if body.state != "done" and item["stage"] == "completed":
+                with host.store.transaction():
+                    host.ledger.restore_item(body.item_id, item["revision"], actor, [from_today("reopened")])
             if body.state == "clear":
-                marks.clear(body.item_id)
-                # Today's ✓ follows the item: undoing it is the same as 恢复 on the 已完成 page, wherever it was done.
-                if item["stage"] == "completed":
-                    with host.store.transaction():
-                        host.ledger.restore_item(body.item_id, item["revision"], actor, [from_today("reopened")])
+                # 还没做: back on today's list at once, as unmarked, whether or not the secretary's list still has it.
+                marks.mark(body.item_id, "back", text=body.text)
                 tell_secretary("undo")
                 return {"marks": marks.current()}
             if body.state == "done":
@@ -366,6 +368,10 @@ def mount_secretary_api(app, host, auth):
                     set_stage("completed")
                     await host.stop_item_executions(body.item_id, actor)
                 marks.mark(body.item_id, "done", text=body.text)
+            elif body.state == "back":
+                # 放回今天: on today's list again at once, whether or not the secretary's list still has it.
+                marks.mark(body.item_id, "back", text=body.text)
+                tell_secretary("put_back")
             else:
                 marks.mark(body.item_id, body.state, body.note, text=body.text)
                 tell_secretary("progress" if body.state == "progress" else "not_today", body.note)
@@ -444,10 +450,11 @@ def mount_secretary_api(app, host, auth):
                 source = Inbox(host.store).receive_user_message(
                     "Explicit item restore: " + json.dumps({"item_id": item_id}), actor, item_id)
                 restored = host.ledger.restore_item(item_id, body.expected_revision, actor, [source])
-            # Back on the list: a ✓ it got on Today's list goes too.
+            # Back on the list: whatever it was marked on Today's list, it is there again today, unmarked (还没做).
             marks = TodayMarks(host.store, host.clock)
-            if (marks.current().get(item_id) or {}).get("state") == "done":
-                marks.clear(item_id)
+            mark = marks.current().get(item_id)
+            if mark and mark.get("state") != "back":
+                marks.mark(item_id, "back", text=mark.get("text", ""))
             return restored
         except (ValueError, PermissionError) as error:
             raise HTTPException(409, str(error)) from error
