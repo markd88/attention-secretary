@@ -35,7 +35,7 @@ final class ServiceClient: NSObject, URLSessionTaskDelegate {
         guard let endpoint = endpoint else { completion(.failure(LocalError.serviceUnavailable)); return }
         request(endpoint, path: path, body: body, completion: completion)
     }
-    func updatePlan(version:String,completion:@escaping(Result<UpdateLaunchPlan,Error>)->Void) {
+    func updatePlan(version:String,step:UpdateLaunchPlan.Step,completion:@escaping(Result<UpdateLaunchPlan,Error>)->Void) {
         DispatchQueue.global(qos:.utility).async {
             let find=Process(),pipe=Pipe()
             find.executableURL=URL(fileURLWithPath:"/bin/zsh")
@@ -47,7 +47,7 @@ final class ServiceClient: NSObject, URLSessionTaskDelegate {
                 find.waitUntilExit()
                 let output=String(data:pipe.fileHandleForReading.readDataToEndOfFile(),encoding:.utf8) ?? ""
                 guard find.terminationStatus==0,output.utf8.count<4096,let last=output.split(separator:"\n").last,last.hasPrefix("/") else {throw LocalError.serviceUnavailable}
-                let plan=try UpdateLaunchPlan.make(bundle:Bundle.main.bundleURL,root:self.settings.root,home:FileManager.default.homeDirectoryForCurrentUser,node:URL(fileURLWithPath:String(last)),version:version)
+                let plan=try UpdateLaunchPlan.make(bundle:Bundle.main.bundleURL,root:self.settings.root,home:FileManager.default.homeDirectoryForCurrentUser,node:URL(fileURLWithPath:String(last)),version:version,step:step)
                 DispatchQueue.main.async{completion(.success(plan))}
             } catch {DispatchQueue.main.async{completion(.failure(error))}}
         }

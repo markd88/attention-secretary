@@ -76,3 +76,20 @@ def test_the_update_check_verifies_with_that_context():
         return Response(json.dumps({"tag_name": "v0.2.0"}).encode())
     assert latest_release("owner/name", opener=opener)["version"] == "0.2.0"
     assert isinstance(seen["context"], ssl.SSLContext) and seen["context"].verify_mode == ssl.CERT_REQUIRED
+
+
+def test_a_downloaded_new_version_is_ready_to_install(store, case, monkeypatch, tmp_path):
+    """The app downloads the new version in the background; then 关于 offers 重启并更新 instead of downloading again."""
+    import json
+    monkeypatch.setattr(release, "REPOSITORY", "someone/attention")
+    major, minor, patch = parse(__version__)
+    latest = f"{major}.{minor + 1}.0"
+    check, _ = make(store, case, {"version": latest})
+    check.root = tmp_path
+    check.run()
+    assert check.state()["downloaded"] is False
+    (tmp_path / "updates").mkdir()
+    (tmp_path / "updates" / "ready.json").write_text(json.dumps({"version": f"{major}.{minor}.{patch}"}))
+    assert check.state()["downloaded"] is False          # an older download doesn't count
+    (tmp_path / "updates" / "ready.json").write_text(json.dumps({"version": latest}))
+    assert check.state()["downloaded"] is True

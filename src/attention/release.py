@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 import re
 import urllib.request
 
@@ -36,8 +37,8 @@ def latest_release(repository: str = REPOSITORY, opener=urllib.request.urlopen) 
 
 
 class UpdateCheck:
-    def __init__(self, store, clock, fetch=latest_release):
-        self.store, self.clock, self.fetch = store, clock, fetch
+    def __init__(self, store, clock, fetch=latest_release, root=None):
+        self.store, self.clock, self.fetch, self.root = store, clock, fetch, root
 
     def _setting(self, key):
         with self.store.transaction() as connection:
@@ -66,10 +67,20 @@ class UpdateCheck:
             found, error = None, True
         self._save("update_check", {"checked_at": self.clock.now().isoformat(), **(found or {}), **({"error": True} if error else {})})
 
+    def _downloaded(self) -> str | None:
+        """The version the app's updater downloaded and verified, waiting for a restart (~/.attention/updates)."""
+        if self.root is None:
+            return None
+        try:
+            return json.loads((Path(self.root) / "updates" / "ready.json").read_text(encoding="utf-8")).get("version")
+        except (OSError, ValueError, AttributeError):
+            return None
+
     def state(self) -> dict:
         last = self._setting("update_check") or {}
         latest = last.get("version")
         newer = bool(latest and parse(latest) and parse(__version__) and parse(latest) > parse(__version__))
         return {"current": __version__, "latest": latest if newer else None, "url": last.get("url") if newer else None,
+                "downloaded": bool(newer and self._downloaded() == latest),
                 "published": bool(REPOSITORY), "checked_at": last.get("checked_at"),
                 "error": bool(last.get("error"))}

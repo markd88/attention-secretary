@@ -147,3 +147,16 @@ def test_installer_mentions_a_newer_attention_command():
 def test_installer_restarts_the_old_window_app_after_an_update():
     result = subprocess.run(["node",str(ROOT/"tests/js/installer_window.js")],capture_output=True,text=True,timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_download_reports_progress_against_the_signed_size(release):
+    """The app shows a progress bar while the new version downloads in the background."""
+    result = download(release, "progress")
+    assert result.returncode == 0, result.stderr
+    assert "PROGRESS ok" in result.stdout
+
+
+def test_restart_to_update_installs_only_the_verified_download(release, tmp_path):
+    result = subprocess.run(["node", str(ROOT / "tests/js/installer_downloaded.js"), str(release / "Attention.app"), str(tmp_path / "scratch")],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

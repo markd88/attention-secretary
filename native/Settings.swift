@@ -167,9 +167,12 @@ struct BackgroundStartPlan {
 }
 
 struct UpdateLaunchPlan {
+    /// download: fetch and verify the new version in the background, reporting progress as JSON lines.
+    /// install: put the downloaded version in place and restart (the user chose 重启并更新).
+    enum Step { case download, install }
     let executable:URL
     let arguments:[String]
-    static func make(bundle:URL,root:URL,home:URL,node:URL,version:String,channel:AppChannel = .current) throws -> UpdateLaunchPlan {
+    static func make(bundle:URL,root:URL,home:URL,node:URL,version:String,step:Step = .download,channel:AppChannel = .current) throws -> UpdateLaunchPlan {
         // The dev app is never updated: `attention update` would replace it with the stable release.
         guard !channel.isDev else {throw LocalError.invalidEndpoint}
         let stable=[URL(fileURLWithPath:"/Applications"),home.appendingPathComponent("Applications")]
@@ -181,7 +184,8 @@ struct UpdateLaunchPlan {
               node.isFileURL,FileManager.default.isExecutableFile(atPath:node.path) else {throw LocalError.invalidEndpoint}
         let script=bundle.appendingPathComponent("Contents/Resources/updater/bin/attention.js")
         guard FileManager.default.fileExists(atPath:script.path) else {throw LocalError.serviceUnavailable}
-        return UpdateLaunchPlan(executable:node,arguments:[script.path,"update","--from-app",bundle.path,"--version",version])
+        let mode = step == .download ? ["--download","--progress"] : ["--install-downloaded"]
+        return UpdateLaunchPlan(executable:node,arguments:[script.path,"update","--from-app",bundle.path,"--version",version]+mode)
     }
 }
 

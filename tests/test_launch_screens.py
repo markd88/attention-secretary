@@ -21,8 +21,14 @@ def test_the_mac_app_counts_the_same_steps_as_the_window():
 def test_reopening_after_a_stop_shows_the_logo_not_the_setup_steps():
     branch = WINDOW.split("if self.userQuitBefore() {", 1)[1].split("return", 1)[0]
     assert "showRelaunch()" in branch and "handleDisconnectedAction" not in branch
-    page = WINDOW.split("static func relaunchHTML()", 1)[1]
-    assert "正在叫醒秘书" in page and "breathe" in page and "prefers-reduced-motion" in page
+    assert 'relaunchHTML(line: L("正在叫醒秘书"))' in WINDOW.split("private func showRelaunch()", 1)[1].split("}", 1)[0]
+    page = WINDOW.split("static func relaunchHTML(line", 1)[1]
+    assert "breathe" in page and "prefers-reduced-motion" in page
+
+
+def test_restarting_to_update_shows_the_same_logo_screen():
+    updating = WINDOW.split("private func showUpdating(", 1)[1].split("\n    }", 1)[0]
+    assert 'relaunchHTML(line: String(format: L("正在更新到 %@"), version))' in updating
 
 
 def test_each_first_run_step_in_the_mac_app_stays_up_a_second():

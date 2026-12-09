@@ -23,8 +23,14 @@ server.listen(0, "127.0.0.1", async () => {
   if (mode !== "nosums") assets.push({ name: "SHA256SUMS", browser_download_url: base + "SHA256SUMS" });
   if(mode!=="nosignature")assets.push({name:'release-manifest.json',browser_download_url:base+'release-manifest.json'},{name:'release-manifest.sig',browser_download_url:base+'release-manifest.sig'});
   try {
-    const app = await installer.download({ tag_name: "v0.1.0", assets });
+    const seen = [];
+    const app = await installer.download({ tag_name: "v0.1.0", assets }, mode === "progress" ? (received, total) => seen.push([received, total]) : null);
     console.log("UNPACKED " + app);
+    if (mode === "progress") {
+      const size = fs.statSync(path.join(folder, "Attention-0.1.0-macos-arm64.zip")).size;
+      if (!seen.length || seen.some(([r, t], i) => t !== size || (i && r < seen[i - 1][0])) || seen.at(-1)[0] !== size) throw Error("Bad progress " + JSON.stringify(seen));
+      console.log("PROGRESS ok " + seen.length);
+    }
     fs.rmSync(path.dirname(app),{recursive:true,force:true});
   } catch(error){console.error(error.message);process.exitCode=1;}
   finally{server.close();}

@@ -66,3 +66,17 @@ def test_marking_an_item_done_closes_its_details():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "details close" in result.stdout
+
+
+def test_the_update_card_follows_the_background_download():
+    """User feedback 2026-12-08: download in place with a progress bar; once ready, 重启并更新 installs it."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/update_card_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "restart to update" in result.stdout

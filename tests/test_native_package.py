@@ -156,6 +156,8 @@ def test_native_update_plan_only_targets_stable_install_and_exact_version(tmp_pa
     subprocess.run(['/usr/bin/xcrun','swiftc',str(ROOT/'native/Settings.swift'),str(main),'-o',str(binary)],check=True,capture_output=True,text=True,timeout=90)
     def probe(version='0.2.0',target=bundle):return subprocess.run([str(binary),str(target),str(home/'.attention'),str(home),str(node),version],capture_output=True,text=True,timeout=5)
     assert '|update|--from-app|' in probe().stdout
+    # Downloading reports progress for the page; installing is a separate run when the user restarts.
+    assert probe().stdout.strip().endswith('|--download|--progress')
     for version in ('0.2.0;rm','v0.2.0','1.2','01.2.3'):assert probe(version).returncode==2
     assert probe(target=tmp_path/'Attention.app').returncode==2
 

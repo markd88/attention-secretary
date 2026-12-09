@@ -93,7 +93,7 @@ def build_host(paths, settings, profile=None, *, user_claude=None):
     from attention.runtime.file_retention import RuntimeFileRetention
     host.runtime_files = RuntimeFileRetention(paths, store, clock)
     from attention.release import UpdateCheck
-    host.updates = UpdateCheck(store, clock)
+    host.updates = UpdateCheck(store, clock, root=paths.root_dir)
     from attention import i18n
     # Freeze the first-run choice too: otherwise its next launch would look like a pre-i18n Chinese install.
     i18n.save(store, i18n.load(store))
@@ -261,6 +261,8 @@ async def serve(paths, settings, profile=None, *, host=None, enable_model=False)
     if host is None:
         from attention.agents.user_claude import UserClaude
         host = build_host(paths, settings, profile, user_claude=UserClaude())
+    from attention.lifecycle import resume_after_update
+    resume_after_update(host, paths.root_dir)   # an update paused the work; this is the new version starting
     from attention.business.deletion import delete_closed_leftovers
     delete_closed_leftovers(host)  # once: items cancelled or removed before items could be deleted for good
     app = create_app(host, paths, host.supervisor.quota.settings)

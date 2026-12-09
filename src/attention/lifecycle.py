@@ -17,6 +17,30 @@ def stopped(host):
     return stop_state(host).get("stopped") is True
 
 
+def resume_after_update(host, root) -> bool:
+    """Updating stops the work before the app is replaced; the new version picks it up again as it starts.
+
+    It is an update's stop when the installer finished putting the new app in place after the stop was made
+    (installer-transaction.json at 'starting' or 'complete', written later than the stop). A stop the user made by
+    quitting stays: nothing was installed after it. Returns whether the work was resumed."""
+    from datetime import datetime
+    from pathlib import Path
+    state = stop_state(host)
+    transaction = Path(root) / "installer-transaction.json"
+    if not state.get("stopped") or not transaction.is_file():
+        return False
+    try:
+        phase = json.loads(transaction.read_text(encoding="utf-8")).get("phase")
+        stopped_at = datetime.fromisoformat(state["at"]).timestamp()
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+    if phase not in {"starting", "complete"} or transaction.stat().st_mtime < stopped_at:
+        return False
+    with host.store.transaction() as db:
+        db.execute("DELETE FROM settings WHERE key=?", (KEY,))
+    return True
+
+
 def clear_stop(host,actor):
     if actor.kind!="user":raise PermissionError("Only an explicit user start may clear stop")
     with host.store.transaction() as db:db.execute("DELETE FROM settings WHERE key=?",(KEY,))

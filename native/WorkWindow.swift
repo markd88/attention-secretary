@@ -68,6 +68,8 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         config.userContentController.add(self, name: "exportLedger")
         config.userContentController.add(self, name: "itemCompleted")
         config.userContentController.add(self, name: "updateApp")
+        config.userContentController.add(self, name: "cancelUpdate")
+        config.userContentController.add(self, name: "installUpdate")
         config.userContentController.add(self, name: "revealWorkspace")
         config.userContentController.add(self, name: "setPetVisible")
     }
@@ -96,28 +98,17 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             }
             return
         }
-        if message.name=="updateApp" {
+        if message.name=="updateApp" || message.name=="installUpdate" {
             guard let version=message.body as? String else {return}
+            let step: UpdateLaunchPlan.Step = message.name=="updateApp" ? .download : .install
+            // Only the version the backend itself found on the release page, never one the page names on its own.
             client.request(path:"/v1/updates/check",body:[:]) {result in
                 guard case .success(let state)=result,state["latest"] as? String == version else {return}
-                self.client.updatePlan(version:version) {result in
-                    guard case .success(let plan)=result else {let alert=NSAlert();alert.messageText=L("无法启动更新：需要稳定安装位置和可用 Node.js。");alert.beginSheetModal(for:self.window);return}
-                    let alert=NSAlert();alert.messageText=L("更新 Attention？")
-                    alert.informativeText=L("等待当前工作空闲后验证并更新，保留数据；未发送的输入会阻止更新。更新失败请重新打开查看，必要时恢复安装事务。")
-                    alert.addButton(withTitle:L("开始更新"));alert.addButton(withTitle:L("取消"))
-                    alert.beginSheetModal(for:self.window) {response in
-                        guard response == .alertFirstButtonReturn else {return}
-                        let process=Process();process.executableURL=plan.executable;process.arguments=plan.arguments
-                        process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
-                        process.terminationHandler={p in DispatchQueue.main.async{
-                            if p.terminationStatus != 0 {let failed=NSAlert();failed.messageText=L("更新未完成，旧安装和数据请先核对；不要反复更新。");failed.beginSheetModal(for:self.window)}
-                        }}
-                        do {try process.run()} catch {let failed=NSAlert();failed.messageText=L("无法启动更新：需要稳定安装位置和可用 Node.js。");failed.beginSheetModal(for:self.window)}
-                    }
-                }
+                self.runUpdate(step, version: version)
             }
             return
         }
+        if message.name=="cancelUpdate" { updateCancelled = true; updateDownload?.terminate(); return }
         if message.name == "itemCompleted" { onCompleted?(); return }
         if message.name == "setPetVisible" { if let visible = message.body as? Bool { onPetVisible?(visible) }; return }
         if message.name == "revealWorkspace" {
@@ -277,7 +268,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         web.configuration.userContentController.removeAllUserScripts()
         endpoint = nil
         window.contentView = web
-        web.loadHTMLString(WelcomePage.relaunchHTML(), baseURL: nil)
+        web.loadHTMLString(WelcomePage.relaunchHTML(line: L("正在叫醒秘书")), baseURL: nil)
     }
     /// Start the background, then open the work window once the current screen has been up for `minimum` seconds.
     private func startBackground(shownAt: Date, minimum: TimeInterval) {
@@ -294,6 +285,68 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
                 else { self.showDisconnected(.startFailed) }
             }
         }
+    }
+    // ---- Updating: download in the background (progress goes to the page), install when the user restarts --------
+    private var updateDownload: Process?
+    private var updateOutput = Data()
+    private var updateCancelled = false
+    private func updateEvent(_ event: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: event), let json = String(data: data, encoding: .utf8) else { return }
+        web.evaluateJavaScript("window.ddUpdateEvent && window.ddUpdateEvent(\(json));", completionHandler: nil)
+    }
+    private func runUpdate(_ step: UpdateLaunchPlan.Step, version: String) {
+        if step == .download && updateDownload != nil { return }
+        client.updatePlan(version: version, step: step) { result in
+            guard case .success(let plan) = result else {
+                self.updateEvent(["event": "failed", "message": L("没法开始更新：需要装好 Node.js。")]); return
+            }
+            let process = Process(); process.executableURL = plan.executable; process.arguments = plan.arguments
+            process.standardError = FileHandle.nullDevice
+            if step == .download {
+                let pipe = Pipe(); process.standardOutput = pipe
+                self.updateOutput = Data(); self.updateCancelled = false
+                pipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    if data.isEmpty { handle.readabilityHandler = nil; return }
+                    DispatchQueue.main.async { self.readUpdateOutput(data) }
+                }
+                self.updateDownload = process
+            } else {
+                // Installing stops the background and replaces this app; the updater closes this window and opens the
+                // new one. Stdout goes nowhere, so nothing breaks when this process is gone.
+                process.standardOutput = FileHandle.nullDevice
+                self.showUpdating(version)
+            }
+            process.terminationHandler = { finished in DispatchQueue.main.async {
+                if step == .download {
+                    self.updateDownload = nil
+                    if self.updateCancelled { self.updateEvent(["event": "cancelled"]) }
+                    else if finished.terminationStatus != 0 { self.updateEvent(["event": "failed"]) }
+                } else if finished.terminationStatus != 0 {
+                    // Still here: the update didn't go through and the old version is back. Bring the work window back.
+                    self.open()
+                    let alert = NSAlert(); alert.messageText = L("更新没有完成，现在用的还是原来的版本。"); alert.beginSheetModal(for: self.window)
+                }
+            }}
+            do { try process.run() } catch {
+                if step == .download { self.updateDownload = nil; self.updateEvent(["event": "failed"]) } else { self.open() }
+            }
+        }
+    }
+    private func readUpdateOutput(_ data: Data) {
+        updateOutput.append(data)
+        if updateOutput.count > 65536 { updateOutput.removeAll() }   // the updater writes short lines; never buffer more
+        while let newline = updateOutput.firstIndex(of: 0x0A) {
+            let line = updateOutput.subdata(in: updateOutput.startIndex..<newline)
+            updateOutput.removeSubrange(updateOutput.startIndex...newline)
+            if let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { updateEvent(event) }
+        }
+    }
+    private func showUpdating(_ version: String) {
+        web.configuration.userContentController.removeAllUserScripts()
+        endpoint = nil
+        window.contentView = web
+        web.loadHTMLString(WelcomePage.relaunchHTML(line: String(format: L("正在更新到 %@"), version)), baseURL: nil)
     }
     func applyLanguage() { window.title = AppChannel.current.brand(L("Attention · 工作窗口")) }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -388,9 +441,9 @@ enum WelcomePage {
         </script></body></html>
         """
     }
-    /// Reopening after the background was stopped: the logo breathing and one line, no setup steps.
-    static func relaunchHTML() -> String {
-        let line = L("正在叫醒秘书").replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+    /// Reopening after the background was stopped, or restarting to update: the logo breathing and one line.
+    static func relaunchHTML(line text: String) -> String {
+        let line = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
         return """
         <!doctype html><html><head><meta charset='utf-8'><style>
         html,body{margin:0;height:100%;background:#f7f7f6;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,sans-serif}

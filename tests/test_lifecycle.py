@@ -96,3 +96,45 @@ def test_a_host_that_already_exited_counts_as_stopped(case):
                                                     "ui_capability": "x" * 40, "pid": 999999,
                                                     "process_identity": "darwin:0:0:0"})
     assert daemon.stop_confirmed(case.paths)["confirmed"] is True
+
+
+def _installer_transaction(root, phase, when):
+    import os
+    file = root / "installer-transaction.json"
+    file.write_text(json.dumps({"format": 2, "phase": phase}))
+    os.utime(file, (when, when))
+
+
+@pytest.mark.parametrize("phase", ["starting", "complete"])
+def test_work_the_update_paused_resumes_when_the_new_version_starts(case, phase):
+    """Review 2026-12-08: after updating from the app the old window stayed open, so nothing resumed the work and the
+    window showed 工作已暂停. The new backend resumes it itself when an update finished after the stop."""
+    from datetime import datetime
+    from attention.lifecycle import resume_after_update, stop_state, stop_work
+    host = build_host(case.paths, RuntimeSettings())
+    asyncio.run(stop_work(host))
+    stopped_at = datetime.fromisoformat(stop_state(host)["at"]).timestamp()
+    _installer_transaction(case.paths.root_dir, phase, stopped_at + 30)
+    try:
+        assert resume_after_update(host, case.paths.root_dir) is True
+        assert not stopped(host)
+    finally:
+        host.store.close()
+
+
+@pytest.mark.parametrize("situation", ["no_update", "update_before_the_stop", "update_still_copying"])
+def test_a_stop_the_user_made_stays_stopped(case, situation):
+    from datetime import datetime
+    from attention.lifecycle import resume_after_update, stop_state, stop_work
+    host = build_host(case.paths, RuntimeSettings())
+    asyncio.run(stop_work(host))
+    stopped_at = datetime.fromisoformat(stop_state(host)["at"]).timestamp()
+    if situation == "update_before_the_stop":
+        _installer_transaction(case.paths.root_dir, "complete", stopped_at - 3600)
+    elif situation == "update_still_copying":
+        _installer_transaction(case.paths.root_dir, "copied", stopped_at + 30)
+    try:
+        assert resume_after_update(host, case.paths.root_dir) is False
+        assert stopped(host)
+    finally:
+        host.store.close()

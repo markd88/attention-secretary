@@ -475,19 +475,55 @@
     });
   }
   let updateNote = "";  // the result of the last t("检查更新") click
+  // Updating from the app: the Mac app downloads the new version in the background and reports progress here
+  // (ddUpdateEvent); once it's ready, 重启并更新 installs it. Nothing covers the window until the user restarts.
+  let updateProgress = null;  // {state: "downloading"|"verifying"|"failed", received, total, message}
+  const inApp = () => !!window.webkit?.messageHandlers?.updateApp;
+  window.ddUpdateEvent = event => {
+    if(event.event === "progress") updateProgress = {state: event.received >= event.total ? "verifying" : "downloading", received: event.received, total: event.total};
+    else if(event.event === "failed") updateProgress = {state: "failed", message: event.message || updateProgress?.message || ""};
+    else if(event.event === "ready") { updateProgress = null; if(status?.service?.update) status.service.update.downloaded = true; }
+    else if(event.event === "cancelled" || event.event === "up_to_date") updateProgress = null;
+    else return;
+    if(status?.service) renderVersion(status.service);
+  };
+  function updateState(update) {
+    if(!update.latest) return null;
+    if(updateProgress) return updateProgress.state;
+    return update.downloaded ? "ready" : "available";
+  }
   function renderVersion(service) {
     $("app-version").textContent = t("版本 {v}",{v: service.version || "—"});
-    const update = service.update || {}, line = $("update-line"), key = JSON.stringify([lang, update.latest, update.published, updateNote]);
-    if(line.dataset.key !== key) {
-      line.dataset.key = key; line.replaceChildren();
-      if(update.latest) {
-        const p = node("p","","update-available"); p.append(node("strong",t("有新版本 {v}。",{v: update.latest})));
-        if(update.url) { const a = document.createElement("a"); a.href = update.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = t("下载新版本"); p.append(a, document.createTextNode(t("，或者"))); }
-        p.append(document.createTextNode(t("在终端运行 "))); p.append(inlineMarkdown("`attention update`")); p.append(document.createTextNode(t("。你的数据会保留。")));
-        copyableInline(p); line.append(p);
-        if(window.webkit?.messageHandlers?.updateApp)line.append(button(t("更新 Attention"),()=>window.webkit.messageHandlers.updateApp.postMessage(update.latest),true));
-      } else if(updateNote) line.append(node("p",t(updateNote,{v: update.current}),"subtle"));
+    const update = service.update || {}, line = $("update-line"), state = updateState(update);
+    const percent = updateProgress?.total ? Math.floor(100 * updateProgress.received / updateProgress.total) : 0;
+    // Wherever the user is: the download's percentage, then 新 once it's ready to install.
+    const badge = state === "downloading" ? percent + "%" : state === "verifying" || state === "ready" ? t("新") : "";
+    const about = document.querySelector('nav [data-page="about"]');
+    if(about.dataset.badge !== badge) { about.dataset.badge = badge; about.classList.toggle("has-badge", !!badge); }
+    const key = JSON.stringify([lang, update.latest, update.published, updateNote, state, percent, updateProgress?.message]);
+    if(line.dataset.key === key) return;
+    line.dataset.key = key; line.replaceChildren();
+    if(!state) { if(updateNote) line.append(node("p",t(updateNote,{v: update.current}),"subtle")); return; }
+    const card = node("div","","update-card"), mb = bytes => (bytes / 1048576).toFixed(0);
+    const send = (name, value) => window.webkit.messageHandlers[name].postMessage(value);
+    if(state === "available") {
+      card.append(node("strong",t("有新版本 {v}",{v: update.latest})));
+      if(update.url) { const notes = document.createElement("a"); notes.href = update.url; notes.target = "_blank"; notes.rel = "noopener noreferrer"; notes.textContent = t("看看改了什么"); card.append(notes); }
+      if(inApp()) card.append(button(t("更新"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));
+      else { const how = node("p","","subtle"); how.append(document.createTextNode(t("在终端运行 ")),inlineMarkdown("`attention update`")); copyableInline(how); card.append(how); }
+    } else if(state === "downloading" || state === "verifying") {
+      card.append(node("strong",t("正在下载 {v}",{v: update.latest})));
+      const bar = node("div","","update-bar"), fill = node("div","","update-fill"); fill.style.width = percent + "%"; bar.append(fill); card.append(bar);
+      card.append(node("p", state === "verifying" ? t("正在核对安装包…") : updateProgress.total ? t("{p}% · {a} / {b} MB",{p: percent, a: mb(updateProgress.received), b: mb(updateProgress.total)}) : t("正在连接…"),"subtle"));
+      if(state === "downloading") card.append(button(t("取消"),() => send("cancelUpdate", "")));
+    } else if(state === "ready") {
+      card.append(node("strong",t("{v} 已准备好",{v: update.latest})), node("p",t("随时可以重启完成更新。"),"subtle"));
+      if(inApp()) { const restart = button(t("重启并更新"),() => send("installUpdate", update.latest),true); restart.classList.add("primary"); card.append(restart); }
+    } else if(state === "failed") {
+      card.append(node("strong",t("下载没有完成")), node("p",updateProgress.message || t("检查一下网络，再试一次。"),"subtle"));
+      card.append(button(t("重试"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));
     }
+    line.append(card);
   }
   // The desktop pet lives in the Mac app, so this switch only shows inside it; the menu bar's toggle stays in sync.
   if(window.webkit?.messageHandlers?.setPetVisible) {
@@ -717,7 +753,7 @@
   function renderServiceNotice() {
     renderTrouble();
     // Work paused (an explicit stop, or an update that paused it) says so; it isn't a model problem.
-    if(status.service.work_stopped) { announce(t("工作已暂停，秘书和执行者都停着。重新打开 Attention 就会继续。")); return; }
+    if(status.service.work_stopped) { announce(t("工作已暂停。重新打开 Attention 就会继续。")); return; }
     announce(status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。") : status.service.model_state === "disabled" ? t("已选择模型，但后台尚未允许调用，秘书离线。") : status.service.model_state === "error" ? t("上一轮执行未完成，已收到的输入和记录都保留着。请查看待决策事项。") : "");
   }
   async function refresh() {

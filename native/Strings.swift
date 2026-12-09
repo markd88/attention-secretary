@@ -29,11 +29,6 @@ let englishStrings: [String: String] = [
     // menu bar
     "选择文件夹": "Choose folder",
     "选择新目录位置": "Choose new folder location",
-    "更新 Attention？": "Update Attention?",
-    "开始更新": "Start update",
-    "无法启动更新：需要稳定安装位置和可用 Node.js。": "Cannot start update. Install in Applications and ensure Node.js is available.",
-    "等待当前工作空闲后验证并更新，保留数据；未发送的输入会阻止更新。更新失败请重新打开查看，必要时恢复安装事务。": "Wait for work to be idle, verify and update while keeping data. Unsent input blocks updating. If it fails, reopen and review; recover the installation transaction if needed.",
-    "更新未完成，旧安装和数据请先核对；不要反复更新。": "Update incomplete. Check the previous installation and data before retrying.",
     "关闭工作窗口": "Close work window",
     "退出 Attention": "Quit Attention",
     "退出 Attention？": "Quit Attention?",
@@ -95,6 +90,9 @@ let englishStrings: [String: String] = [
     "准备工作目录…": "Preparing the working folder…",
     "正在启动本地后台…": "Starting the background service…",
     "正在叫醒秘书": "Waking up the secretary",
+    "正在更新到 %@": "Updating to %@",
+    "没法开始更新：需要装好 Node.js。": "Can't start the update: Node.js is needed.",
+    "更新没有完成，现在用的还是原来的版本。": "The update didn't finish. You're still on the version you had.",
     // work window
     "Attention · 工作窗口": "Attention · Work window",
     "导出未成功，请检查本机后台连接。": "Export failed. Check the background service.",

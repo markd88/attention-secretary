@@ -43,6 +43,7 @@ const EN = {
   "这个版本没有适合你这台 Mac（{arch}）的安装包。": "This release has no build for your Mac ({arch}).",
   "这个版本缺少校验文件 SHA256SUMS，不安装。": "This release has no SHA256SUMS checksum file; not installing.",
   "下载 {name} …": "Downloading {name} …",
+  "✓ {version} 已下载好，重启 Attention 就会装上。": "✓ {version} is downloaded. Restart Attention to install it.",
   "下载的文件和发布时的校验值对不上，可能被篡改或下载不完整，不安装。": "The download doesn't match the release's checksum; it may be tampered with or incomplete. Not installing.",
   "校验通过。": "Checksum OK.",
   "\n提示：attention 命令有新版本 {latest}（现在是 {current}），运行 npm install -g attention-secretary@latest 更新。": "\nTip: a newer attention command is available ({latest}, you have {current}). Update it with npm install -g attention-secretary@latest.",
@@ -88,7 +89,10 @@ function T(text, values = {}) {
   for (const [name, value] of Object.entries(values)) out = out.split("{" + name + "}").join(String(value));
   return out;
 }
-function say(text) { process.stdout.write((spinning ? "\r\x1b[K" : "") + text + "\n"); }
+// The app's updater reads one JSON event per line instead of the terminal's words (`--progress`).
+let progressEvents = false;
+function emit(event) { if (progressEvents) process.stdout.write(JSON.stringify(event) + "\n"); }
+function say(text) { if (!progressEvents) process.stdout.write((spinning ? "\r\x1b[K" : "") + text + "\n"); }
 // A spinner for the slow steps, so the terminal doesn't look stuck. It runs in its own tiny process because most of
 // these steps block this one (spawnSync, hashing). Without a terminal (CI, the app's updater) it just prints the line.
 const SPINNER = `const label=process.argv[1],frames="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",start=Date.now();let i=0;
@@ -96,6 +100,7 @@ setInterval(()=>{const s=Math.floor((Date.now()-start)/1000);process.stdout.writ
 let spinning = null;
 function spin(label) {
   stopSpin();
+  if (progressEvents) return;
   if (!process.stdout.isTTY) { say(label); return; }
   spinning = spawn(process.execPath, ["-e", SPINNER, label], { stdio: ["ignore", "inherit", "ignore"] });
 }
@@ -180,15 +185,15 @@ function get(value, asJson, redirects=0, maxBytes=asJson ? 1048576 : 1048576, de
     request.on("close",()=>clearTimeout(timer));request.on("error",reject);
   });
 }
-async function downloadFile(value,file,redirects=0,deadline=Date.now()+120000) {
+async function downloadFile(value,file,redirects=0,deadline=Date.now()+120000,onProgress=null) {
   const url=checkedUrl(value);
   if(redirects>5 || Date.now()>=deadline)throw Error("Download timeout/redirect limit");
   return new Promise((resolve,reject)=>{
     const request=(url.protocol==="http:"?http:https).get(url,{headers:{"User-Agent":"attention-installer"}},response=>{
-      if([301,302,303,307,308].includes(response.statusCode) && response.headers.location){response.resume();resolve(downloadFile(new URL(response.headers.location,url).href,file,redirects+1,deadline));return;}
+      if([301,302,303,307,308].includes(response.statusCode) && response.headers.location){response.resume();resolve(downloadFile(new URL(response.headers.location,url).href,file,redirects+1,deadline,onProgress));return;}
       if(response.statusCode!==200){response.resume();reject(Error(`HTTP ${response.statusCode}`));return;}
       const output=fs.createWriteStream(file,{flags:"wx",mode:0o600});const hash=crypto.createHash("sha256");let bytes=0;
-      response.on("data",chunk=>{bytes+=chunk.length;if(bytes>512*1024*1024)request.destroy(Error("Package exceeds size limit"));else hash.update(chunk);});
+      response.on("data",chunk=>{bytes+=chunk.length;if(bytes>512*1024*1024)request.destroy(Error("Package exceeds size limit"));else {hash.update(chunk);if(onProgress)onProgress(bytes);}});
       response.on("error",reject);response.on("aborted",()=>{output.destroy();reject(Error("Response aborted"));});
       output.on("error",reject);output.on("finish",()=>resolve(hash.digest("hex")));response.pipe(output);
     });
@@ -210,7 +215,8 @@ function newer(a, b) {
   return false;
 }
 
-async function download(info) {
+// onProgress(received, total): bytes of the package so far, against the size the signed manifest promises.
+async function download(info, onProgress=null) {
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
   const asset = (info.assets || []).find(a => a.name.endsWith(`-macos-${arch}.zip`));
   const sums = (info.assets || []).find(a => a.name === "SHA256SUMS");
@@ -233,7 +239,8 @@ async function download(info) {
     let sumText, actual;
     try {
       sumText=await get(sums.browser_download_url);
-      actual=await downloadFile(asset.browser_download_url,file);
+      actual=await downloadFile(asset.browser_download_url,file,0,Date.now()+600000,
+        onProgress ? received=>onProgress(received,signed.bytes) : null);
     } catch (error) {
       throw error.attentionFailure ? error : tagged("download", networkUnavailable(error) ? "network_unavailable" : "download_failed", error);
     }
@@ -586,7 +593,8 @@ function ensureTransactionSettled(file=path.join(DATA,"installer-transaction.jso
 // The window app of an installed copy, if it's running. Matched by its exact executable path.
 function windowProcesses(app, runner=run) {
   const executable=path.join(app,"Contents","MacOS","Attention");
-  const found=runner("/usr/bin/pgrep",["-f","^"+executable.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"( |$)"],{timeout:5000});
+  // -a: when the update starts from the app, the app is this process's ancestor, which pgrep otherwise leaves out.
+  const found=runner("/usr/bin/pgrep",["-a","-f","^"+executable.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"( |$)"],{timeout:5000});
   return found.ok ? found.out.split("\n").map(Number).filter(pid=>Number.isInteger(pid) && pid>0 && pid!==process.pid) : [];
 }
 // After the app is replaced, a window app still running is the old version: it would stay on screen and never run
@@ -616,6 +624,64 @@ async function rollbackBundle(previous,target,backup,ops) {
   if(previous===target || previous===backup)throw Error("Rollback paths must be distinct");
   return replaceBundle(previous,target,backup,ops);
 }
+// Put a verified app in place of the installed one (stopping and backing up the old one) and start it.
+async function replaceInstalled(fresh, current) {
+  const target = path.join(current ? path.dirname(current) : targetDir(), APP_NAME);
+  fs.mkdirSync(BACKUPS,{recursive:true,mode:0o700});
+  const backup=path.join(BACKUPS,`Attention-${current?appVersion(current):"new"}-${Date.now()}.app`);
+  const ops=bundleOperations(current),record=ops.journal;
+  // The spinner follows the transaction: installing, then starting the new copy.
+  ops.journal=state=>{record(state);emit({event:"phase",phase:state.phase});if(state.phase==="starting")spin(T("正在启动 Attention …"));};
+  spin(T("正在安装到 {path} …",{path:path.dirname(target)}));
+  try { await replaceBundle(fresh,target,backup,ops); } finally { stopSpin(); }
+  return target;
+}
+// The app's update, in two steps: download and verify the new version while the user keeps working, then install it
+// when they choose to restart. Only the newest download is kept, in ~/.attention/updates.
+const UPDATES = path.join(DATA, "updates");
+async function downloadUpdate(version) {
+  const current = installedApp();
+  if (!current) fail(T("还没有安装 Attention。"));
+  const info = await release(version);
+  const latest = String(info.tag_name || "").replace(/^v/, "");
+  if (!newer(latest, appVersion(current))) { emit({event:"up_to_date",version:appVersion(current)}); say(T("已经是最新版本 {version}。", { version: appVersion(current) })); return; }
+  ensureTransactionSettled();
+  let reported = 0;
+  const fresh = await download(info, (received, total) => {
+    if (received < total && Date.now() - reported < 250) return;
+    reported = Date.now(); emit({event:"progress", received, total});
+  });
+  try {
+    fs.rmSync(UPDATES, {recursive:true, force:true});
+    const app = path.join(UPDATES, latest, APP_NAME);
+    fs.mkdirSync(path.dirname(app), {recursive:true, mode:0o700});
+    if (!run("/usr/bin/ditto", [fresh, app], {timeout:120000}).ok) throw Error("Could not keep the downloaded update");
+    writePrivateJson(path.join(UPDATES, "ready.json"), {version: latest, app, fingerprint: bundleFingerprint(app)});
+  } finally { fs.rmSync(path.dirname(fresh), {recursive:true, force:true}); }
+  emit({event:"ready", version: latest});
+  say(T("✓ {version} 已下载好，重启 Attention 就会装上。", { version: latest }));
+}
+// The downloaded app, checked again: the same bytes that were verified, still validly signed.
+function downloadedUpdate(version, updates=UPDATES) {
+  const file = path.join(updates, "ready.json");
+  if (!fs.existsSync(file)) throw Error("No downloaded update");
+  privatePath(file);
+  const ready = JSON.parse(fs.readFileSync(file, "utf8")), wanted = String(version || "").replace(/^v/, "");
+  const app = path.join(updates, String(ready.version), APP_NAME);
+  if (ready.version !== wanted || ready.app !== app || !fs.existsSync(app) || fs.lstatSync(app).isSymbolicLink() || bundleFingerprint(app) !== ready.fingerprint)
+    throw Error("The downloaded update changed; download it again");
+  if (!run("/usr/bin/codesign", ["--verify","--deep","--strict",app], {timeout:30000}).ok) throw Error("The downloaded update failed its signature check");
+  return app;
+}
+async function installDownloaded(version) {
+  const current = installedApp();
+  if (!current) fail(T("还没有安装 Attention。"));
+  const fresh = downloadedUpdate(version);
+  if (!newer(version, appVersion(current))) throw Error("The downloaded update is not newer than the installed app");
+  ensureTransactionSettled();
+  await replaceInstalled(fresh, current);
+  fs.rmSync(UPDATES, {recursive:true, force:true});
+}
 async function install(version, mustBeNewer,fromApp=false) {
   if (process.platform !== "darwin") fail(T("Attention 只支持 macOS。"));
   const tools = fromApp ? null : needAgent();
@@ -628,16 +694,9 @@ async function install(version, mustBeNewer,fromApp=false) {
     if (current && mustBeNewer && !newer(latest, appVersion(current))) { say(T("已经是最新版本 {version}。", { version: appVersion(current) })); return; }
     ensureTransactionSettled();
     const fresh = await download(info);
-    const target = path.join(current ? path.dirname(current) : targetDir(), APP_NAME);
-    fs.mkdirSync(BACKUPS,{recursive:true,mode:0o700});
-    const backup=path.join(BACKUPS,`Attention-${current?appVersion(current):"new"}-${Date.now()}.app`);
-    const ops=bundleOperations(current),record=ops.journal;
-    // The spinner follows the transaction: installing, then starting the new copy.
-    ops.journal=state=>{record(state);if(state.phase==="starting")spin(T("正在启动 Attention …"));};
-    spin(T("正在安装到 {path} …",{path:path.dirname(target)}));
-    try {
-      await replaceBundle(fresh,target,backup,ops);
-    }finally{stopSpin();fs.rmSync(path.dirname(fresh),{recursive:true,force:true});}
+    let target;
+    try { target = await replaceInstalled(fresh, current); }
+    finally { fs.rmSync(path.dirname(fresh),{recursive:true,force:true}); }
   say(T("✓ Attention {version} 已安装在 {path}", { version: latest, path: target }));
   if(fromApp)return; // app update never triggers an extra paid model probe
   if (!tools.claude) {
@@ -712,6 +771,9 @@ async function main() {
     case "update": {
       const selected=flag("--from-app");
       if(selected && selected!==installedApp())throw Error("Update target is not this installed app");
+      progressEvents = rest.includes("--progress");
+      if(rest.includes("--download")) return withInstallLock(()=>downloadUpdate(flag("--version")));
+      if(rest.includes("--install-downloaded")) return withInstallLock(()=>installDownloaded(flag("--version")));
       await withInstallLock(()=>install(flag("--version"), true,!!selected));
       if(!selected) await cliUpdateHint();   // the app's own update button runs the copy inside the app
       return;
@@ -734,5 +796,5 @@ async function main() {
       if (command && command !== "help" && command !== "--help") process.exit(1);
   }
 }
-if (require.main === module) main().catch(error => {process.stderr.write("✗ "+error.message+"\n");process.exitCode=1;});
-else module.exports = { installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint, windowProcesses, closeOldWindow };
+if (require.main === module) main().catch(error => {emit({event:"failed",message:error.message});process.stderr.write("✗ "+error.message+"\n");process.exitCode=1;});
+else module.exports = { downloadUpdate, downloadedUpdate, installDownloaded, installedApp, installedCopies, download, newer, plistXml, get, checkedUrl, readEndpoint, localGet, replaceBundle, start, rollbackBundle, ensureTransactionSettled, withInstallLock, recoverBundle, bundleFingerprint, writeBackupReceipt, readBackupReceipt, trustedBackups, spin, stopSpin, say, cliUpdateHint, windowProcesses, closeOldWindow };
