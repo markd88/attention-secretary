@@ -147,13 +147,15 @@ def entry(kind, stop_reason=None, seconds_ago=0):
     return json.dumps(body)
 
 
+# (kind, stop_reason, seconds_ago) per entry; the timestamps are made when the test runs, not when the tests are
+# collected (on a slow CI Mac minutes pass in between, and "10 seconds ago" becomes old).
 @pytest.mark.parametrize("record,ended", [
-    ([entry("user", seconds_ago=300), entry("assistant", "end_turn", 200), entry("system", seconds_ago=199)], True),
-    ([entry("assistant", "end_turn", 10)], False),                                  # too recent: maybe still finishing
-    ([entry("assistant", "tool_use", 200)], False),                                 # a tool call is still running
-    ([entry("assistant", "end_turn", 300), entry("user", seconds_ago=200)], False),  # a newer message came in
+    ([("user", None, 300), ("assistant", "end_turn", 200), ("system", None, 199)], True),
+    ([("assistant", "end_turn", 10)], False),                                  # too recent: maybe still finishing
+    ([("assistant", "tool_use", 200)], False),                                 # a tool call is still running
+    ([("assistant", "end_turn", 300), ("user", None, 200)], False),            # a newer message came in
 ])
 def test_claudes_own_record_says_when_a_turn_is_over(tmp_path, record, ended):
     transcript = tmp_path / "s.jsonl"
-    transcript.write_text("\n".join(record) + "\n")
+    transcript.write_text("\n".join(entry(kind, reason, ago) for kind, reason, ago in record) + "\n")
     assert _final_answer_before(transcript, time.time() - 90) is ended
