@@ -80,3 +80,17 @@ def test_the_update_card_follows_the_background_download():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "installs by itself" in result.stdout
+
+
+def test_a_delete_the_secretary_asks_for_is_confirmed_where_the_user_is():
+    """User feedback 2026-12-08: asked in the secretary's chat, the confirmation was a card on the Today page."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/requested_delete_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "once each" in result.stdout

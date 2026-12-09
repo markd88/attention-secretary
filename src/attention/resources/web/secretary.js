@@ -732,6 +732,7 @@
     const results=(actions?.results || []).filter(r=>!asked.has(r.item_id)).map(r=>({...r,result:true}));
     $("decision-count").textContent = decisions.length + results.length;
     renderOnce("decisions",[...decisions,...results],renderDecisions);
+    promptRequestedDeletes(status.decisions).catch(error => announce(error.message));
     syncItemPage(office.open_items);
     renderTaskTool();
     document.querySelectorAll("[data-write]").forEach(el => el.disabled = !fresh || el.hasAttribute("data-builtin"));
@@ -845,8 +846,10 @@
     await afterItemsChanged();
   }
   // Deleting can't be undone, so it always asks first, in the same words wherever it starts.
-  function confirmDelete(title) {
+  // asked: the secretary asked for this delete (on the user's word); the dialog says so above the question.
+  function confirmDelete(title, {asked = false} = {}) {
     const dialog = $("confirm-dialog");
+    $("confirm-ask").hidden = !asked;
     $("confirm-title").textContent = t("彻底删除「{title}」？",{title});
     $("confirm-text").textContent = t("删除后找不回来。项目文件夹里的文件会保留。");
     const keep = node("button",t("保留")), remove = node("button",t("彻底删除"),"danger-solid");
@@ -859,6 +862,18 @@
       dialog.addEventListener("close",() => resolve(dialog.returnValue === "delete"),{once:true});
       dialog.showModal(); keep.focus();
     });
+  }
+  // The secretary asked to delete an item: confirm right where the user is, in the same dialog as their own 删除,
+  // one request at a time. The card in 需要你拍板 stays as the fallback (dismissed here, it can still be answered there).
+  const deletePrompted = new Set();
+  async function promptRequestedDeletes(decisions) {
+    if($("confirm-dialog").open) return;
+    const request = decisions.find(d => d.proposal?.kind === "delete_item" && !deletePrompted.has(d.decision_id));
+    if(!request) return;
+    deletePrompted.add(request.decision_id);
+    const approved = await confirmDelete(request.proposal.title, {asked: true});
+    await json(`/v1/decisions/${encodeURIComponent(request.decision_id)}/resolve`,{answer:{approved},payload_hash:request.payload_hash});
+    await afterItemsChanged();
   }
   async function deleteItem(item) {
     if(!await confirmDelete(item.title)) return;
@@ -1043,6 +1058,13 @@
     $("terminal-loading").classList.toggle("done",!on);
     if(on) terminalLoading.cap = setTimeout(() => setTerminalLoading(false),20000);
   }
+  // What the secretary just did (a delete it asked to confirm, an item it changed) shows as soon as its output settles,
+  // not at the next 5-second refresh.
+  let replySettled = null;
+  function refreshAfterReply() {
+    clearTimeout(replySettled);
+    replySettled = setTimeout(() => { if(capability) refresh(); }, 800);
+  }
   function terminalOutputArrived(bytes) {
     // Lift as soon as real text is on screen. Waiting for the output to go quiet never ends while Claude is mid-turn
     // (its spinner redraws several times a second), so the cover would stay until its cap.
@@ -1178,7 +1200,8 @@
             if(!line) continue;
             const chunk = JSON.parse(line.slice(6));
             if(chunk.truncated || chunk.start > offset) xterm.write("\r\n["+t("输出缓冲已截断，较早内容不可用。")+"]\r\n");
-            if(chunk.data) { const bytes = Uint8Array.from(atob(chunk.data),c => c.charCodeAt(0)); xterm.write(bytes); terminalOutputArrived(bytes); }
+            if(chunk.data) { const bytes = Uint8Array.from(atob(chunk.data),c => c.charCodeAt(0)); xterm.write(bytes); terminalOutputArrived(bytes);
+              if(key === "secretary") refreshAfterReply(); }
             offset = chunk.offset;
             if(chunk.open === false) {
               setTerminalLoading(false);

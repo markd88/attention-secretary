@@ -571,8 +571,8 @@ class SecretaryCoordinator:
         return {"removed": id, "effective": "after this turn"}
 
     def _request_delete_item(self, context, item_id: str, source_refs: list[str]):
-        """The user asked to delete an item: put a confirmation card in front of them (cite their message). You cannot
-        delete; the item is deleted for good only if they confirm on the card."""
+        """The user asked to delete an item: a confirmation opens in their window (cite their message). You cannot
+        delete; the item is deleted for good only if they click 彻底删除 in it."""
         from attention.business.deletion import request_delete
         return request_delete(self, item_id, source_refs)
 

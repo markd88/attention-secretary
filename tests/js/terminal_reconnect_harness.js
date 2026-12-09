@@ -10,8 +10,8 @@ function run(key,streams,listings){
   const xterm={write:data=>writes.push(typeof data==='string'?data:Buffer.from(data).toString()),reset:()=>{state.resets++;writes.length=0;}};
   const fetch=async url=>{urls.push(url);const next=streams.shift();if(!next){term.key=null;throw Error('done');}return next;};
   const json=async route=>{assert.equal(route,'/v1/terminals');state.listingCalls++;const next=listings.shift();if(!next)term.key=null;return next||{terminals:[]};};
-  const stream=new Function('term','capability','fetch','json','t','setTerminalLoading','terminalOutputArrived','setTimeout',
-    snippet+';return streamTerminal;')(term,'token',fetch,json,text=>text,()=>{},()=>{},fn=>setImmediate(fn));
+  const stream=new Function('term','capability','fetch','json','t','setTerminalLoading','terminalOutputArrived','refreshAfterReply','setTimeout',
+    snippet+';return streamTerminal;')(term,'token',fetch,json,text=>text,()=>{},()=>{},()=>{},fn=>setImmediate(fn));
   return stream(key,xterm).then(()=>({urls,writes,state}));
 }
 (async()=>{

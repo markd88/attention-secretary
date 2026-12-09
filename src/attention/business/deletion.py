@@ -2,7 +2,7 @@
 
 The secretary's side goes: the item's record and history, its follow-ups, Today marks, research claims, progress
 questions and pending decisions, and the user's messages about it. The task's own side stays: its executions (stopped),
-what they made, and the project folder. Only the user deletes; the secretary can only ask with a confirmation card.
+what they made, and the project folder. Only the user deletes; the secretary can only ask, and the window puts the confirmation in front of them.
 """
 from __future__ import annotations
 
@@ -80,7 +80,8 @@ def delete_closed_leftovers(host) -> int:
 
 
 def request_delete(host, item_id: str, source_refs: list[str]) -> dict:
-    """The secretary's way to delete: on the user's own words, put a confirmation card in front of them."""
+    """The secretary's way to delete: on the user's own words, ask the user to confirm. The window opens the dialog right
+    where they are (the card in 需要你拍板 is the fallback)."""
     from attention.delivery import DeliveryService
     from attention.i18n import tr
     host.ledger._require_user_word(source_refs, "delete an item")
@@ -96,7 +97,8 @@ def request_delete(host, item_id: str, source_refs: list[str]) -> dict:
         connection.execute("INSERT OR IGNORE INTO secretary_decisions(decision_id,item_id,action) VALUES (?,?,'delete')",
                            (decision_id, item_id))
     return {"decision_id": decision_id, "status": "waiting_user",
-            "next": "Nothing is deleted yet. Tell the user you put up a card to confirm; it deletes only if they click it."}
+            "next": "Nothing is deleted yet. A confirmation dialog is open in the user's window; in one short sentence, "
+                    "tell them to click 「彻底删除」 there and that it can't be undone. It deletes only if they click it."}
 
 
 def confirm_requested_delete(host, decision_id: str, answer: dict, actor: ActorContext) -> str | None:
