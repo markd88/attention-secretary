@@ -50,7 +50,7 @@ def service_request(data, path, body=None):
 def end_service(daemon, process, paths):
     try:
         daemon.stop(paths)
-        process.communicate(timeout=30)
+        process.communicate(timeout=60)   # the Intel CI Mac has taken over 30 s to stop (0.1.7 release build)
     finally:
         if process.poll() is None:
             process.terminate()
