@@ -863,18 +863,42 @@
       dialog.showModal(); keep.focus();
     });
   }
-  // The secretary asked to delete an item: confirm right where the user is, in the same dialog as their own 删除,
-  // one request at a time. The card in 需要你拍板 stays as the fallback (dismissed here, it can still be answered there).
+  // The secretary asked to delete an item: confirm right where the user is, one request at a time. In the secretary's
+  // chat that's a bar docked under the terminal, in its own look; on other pages, the same dialog as their own 删除.
+  // The card in 需要你拍板 stays as the fallback: answered there, the bar here goes away.
   const deletePrompted = new Set();
+  let terminalConfirm = null;  // {id, close}: the request the bar under the terminal is asking about
   async function promptRequestedDeletes(decisions) {
-    if($("confirm-dialog").open) return;
-    const request = decisions.find(d => d.proposal?.kind === "delete_item" && !deletePrompted.has(d.decision_id));
+    const pending = decisions.filter(d => d.proposal?.kind === "delete_item");
+    if(terminalConfirm && !pending.some(d => d.decision_id === terminalConfirm.id)) terminalConfirm.close(null);
+    if($("confirm-dialog").open || terminalConfirm) return;
+    const request = pending.find(d => !deletePrompted.has(d.decision_id));
     if(!request) return;
     deletePrompted.add(request.decision_id);
-    const approved = await confirmDelete(request.proposal.title, {asked: true});
+    const inChat = selectedPage === "terminal" && term.key === "secretary";
+    const approved = inChat ? await confirmInTerminal(request.decision_id, request.proposal.title)
+                            : await confirmDelete(request.proposal.title, {asked: true});
+    if(approved === null) return;   // answered elsewhere meanwhile
     await json(`/v1/decisions/${encodeURIComponent(request.decision_id)}/resolve`,{answer:{approved},payload_hash:request.payload_hash});
     await afterItemsChanged();
   }
+  // Resolves true (彻底删除), false (保留) or null (closed because the request was answered elsewhere). It doesn't take
+  // the keyboard: the user can keep typing to the secretary while it's up.
+  function confirmInTerminal(id, title) {
+    const bar = $("terminal-confirm"), stage = bar.parentElement;
+    const text = node("span","","terminal-confirm-text");
+    text.append(node("span","⚠ " + t("秘书请你确认"),"terminal-confirm-ask"), document.createTextNode(" " + t("彻底删除「{title}」？",{title}) + " "),
+                node("span",t("删除后找不回来。项目文件夹里的文件会保留。"),"terminal-confirm-note"));
+    const keep = node("button",t("保留"),"terminal-key"), remove = node("button",t("彻底删除"),"terminal-key terminal-key-danger");
+    keep.type = remove.type = "button";
+    bar.replaceChildren(text, keep, remove); bar.hidden = false; stage.classList.add("confirming"); refitTerminal();
+    return new Promise(resolve => {
+      const close = answer => { terminalConfirm = null; bar.hidden = true; bar.replaceChildren(); stage.classList.remove("confirming"); refitTerminal(); resolve(answer); };
+      keep.addEventListener("click", () => close(false)); remove.addEventListener("click", () => close(true));
+      terminalConfirm = {id, close};
+    });
+  }
+  function refitTerminal() { if(term.fit) requestAnimationFrame(() => { try { term.fit.fit(); } catch {} }); }
   async function deleteItem(item) {
     if(!await confirmDelete(item.title)) return;
     await json(`/v1/items/${encodeURIComponent(item.id)}/delete`,{expected_revision:item.revision});
