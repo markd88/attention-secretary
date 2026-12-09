@@ -137,6 +137,24 @@ def test_the_circle_always_opens_the_same_menu():
     assert 'choose("说说做到哪了 →"' in menu and "tellProgress(title)" in menu and 'choose("先不说"' in menu
     click = web.split('circle.addEventListener("click",() => {', 1)[1].split("});", 1)[0]
     assert "markToday" not in click                                                  # never acts straight away
-    tell = web.split("function tellProgress(title) {", 1)[1].split("\n  }", 1)[0]
-    assert 'openTerminal("secretary")' in tell and '关于「{title}」：今天做了' in tell   # typed, not sent
+    assert 'function tellProgress(title) { return prefillSecretary(t("关于「{title}」：今天做了",{title})); }' in web
+    prefill = web.split("async function prefillSecretary(text) {", 1)[1].split("\n  }", 1)[0]
+    assert 'openTerminal("secretary")' in prefill and "\\r" not in prefill   # typed, not sent
     assert "todayUndo" not in web and 'markToday(entry,"back")' in web
+
+
+def test_an_unsent_message_holding_back_the_secretary_is_pointed_out():
+    """User feedback 2026-12-09: marked done on Today while a message to the secretary was unsent; nothing happened."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/draft_notice_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "only when unsent words" in result.stdout
+    web = (root / "src/attention/resources/web/secretary.js").read_text()
+    prefill = web.split("async function prefillSecretary(text) {", 1)[1].split("\n  }", 1)[0]
+    assert prefill.index("await secretaryReadyForTyping()") < prefill.index("inputs.append")   # after the Host's own message

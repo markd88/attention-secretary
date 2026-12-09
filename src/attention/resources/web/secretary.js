@@ -121,6 +121,7 @@
   function showPage(name) {
     if(!["today","terminal","work","done","settings","about"].includes(name)) name = "today";
     selectedPage = name;
+    if(name === "terminal") $("draft-notice").hidden = true;   // there the unsent words are in front of the user
     document.querySelectorAll(".page").forEach(el => el.hidden = el.id !== name);
     document.querySelectorAll("[data-page]").forEach(el => {
       if(el.dataset.page === name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");
@@ -165,16 +166,27 @@
     });
     return result;
   }
-  // Prefilled, not sent: the user finishes the sentence and presses Return themselves.
-  function tellProgress(title) {
-    showPage("terminal"); openTerminal("secretary");
-    inputs.append("secretary","\x1b[200~"+t("关于「{title}」：今天做了",{title})+"\x1b[201~");
+  // Prefilled, not sent: the user finishes the sentence and presses Return themselves. The mark that brought them here
+  // is on its way to the secretary too; typing into the same box while the Host types that in would mix the two, so
+  // the start of the sentence goes in once the Host has handed it over (or the secretary is already working on it).
+  async function secretaryReadyForTyping(limit = 10000) {
+    for(const started = Date.now(); Date.now() - started < limit; await new Promise(r => setTimeout(r, 400))) {
+      try {
+        const [terminals, secretary] = await Promise.all([json("/v1/terminals"), json("/v1/secretary")]);
+        const tab = (terminals.terminals || []).find(entry => entry.key === "secretary");
+        if(!tab?.open) continue;
+        if(!tab.awaiting_submit && !tab.queued && (!secretary.pending_inputs || !tab.idle)) return;
+      } catch {}
+    }
   }
+  async function prefillSecretary(text) {
+    showPage("terminal"); openTerminal("secretary");
+    await secretaryReadyForTyping();
+    inputs.append("secretary","\x1b[200~"+text+"\x1b[201~");
+  }
+  function tellProgress(title) { return prefillSecretary(t("关于「{title}」：今天做了",{title})); }
   // What came of a done item, told to the secretary, which keeps it as the item's 结果.
-  function tellResult(title) {
-    showPage("terminal"); openTerminal("secretary");
-    inputs.append("secretary","\x1b[200~"+t("关于「{title}」：结果是",{title})+"\x1b[201~");
-  }
+  function tellResult(title) { return prefillSecretary(t("关于「{title}」：结果是",{title})); }
   function summaryEntries(root, value, fallback) {
     // Each entry is an item: show the item's own title and, under it, its next step.
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
@@ -1197,9 +1209,27 @@
     root.append(button(t("已核对，继续输入"),async()=>{ inputs.resume(key); root.hidden=true; term.xterm?.focus(); }));
   }
   const tabLabel = tab => `${tab.key === "secretary" ? (office?.secretary_name || t("秘书")) : tab.title}${tab.tool === "codex" ? " · Codex" : ""}${tab.open ? (tab.idle ? "" : " ●") : t("（已结束）")}`;
+  // The secretary listens to the user first: while something typed to it is unsent, it takes in nothing new. Away from
+  // its page, say so when that is holding back changes the user just made, with a way to go and send it.
+  function renderDraftNotice(tabs) {
+    const secretary = (tabs || []).find(tab => tab.key === "secretary");
+    const show = selectedPage !== "terminal" && !!secretary?.user_draft_pending && (office?.pending_inputs || 0) > 0;
+    const root = $("draft-notice");
+    if(root.hidden === !show && root.dataset.lang === lang) return;
+    root.hidden = !show; root.dataset.lang = lang;
+    if(!show) { root.replaceChildren(); return; }
+    const go = node("button",t("去发出 →"),"link-button notice-action"); go.type = "button";
+    go.addEventListener("click",() => { showPage("terminal"); openTerminal("secretary"); });
+    const tip = node("span","","help-tip"), help = node("button","?","help-button"); help.type = "button";
+    help.setAttribute("aria-label",t("说明")); help.setAttribute("aria-describedby","draft-help");
+    const text = node("span",t("秘书优先听你说话：你在秘书那里打了字还没发出时，它会先等你，不处理新的消息。发出或删掉那段字，它就会接着处理。"),"help-text help-wide");
+    text.id = "draft-help"; text.setAttribute("role","tooltip"); tip.append(help,text);
+    root.replaceChildren(node("span",t("秘书那里有一条你没发出的消息，发出后秘书才会处理你刚才的改动。")), tip, go);
+  }
   async function refreshTerminals() {
     try {
       const data = await json("/v1/terminals");
+      renderDraftNotice(data.terminals);
       // The secretary first; finished executor tabs are hidden (the secretary reopens them on the same session).
       term.tabs = data.terminals.filter(tab => tab.open || tab.key === term.key)
         .sort((a,b) => (a.key === "secretary" ? -1 : b.key === "secretary" ? 1 : 0));
