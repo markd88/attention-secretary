@@ -145,15 +145,29 @@
   }
   function renderToday() {
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
-    const shown = (office.home.today || []).map(entry => known.find(item => item.id === entry.item_id)).filter(Boolean).map(item => [item.id,item.title,item.next_action,item.stage]);
+    // Every item the list may show (today's entries and the ones marked today): a change to one, such as being done
+    // or restored somewhere else, redraws the list.
+    const ids = [...(office.home.today || []).map(entry => entry.item_id), ...Object.keys(office.today_marks || {})];
+    const shown = ids.map(id => known.find(item => item.id === id)).filter(Boolean).map(item => [item.id,item.title,item.next_action,item.stage]);
     renderOnce("today-items",{today:office.home.today,marks:office.today_marks || {},undo:todayUndo.item,lang,shown},
       (root,value) => summaryEntries(root,value,t("今天的安排还没有形成。")));
   }
+  // Today's ✓ follows the item itself: done wherever it was marked done (here, its details, the secretary), and not
+  // done once it's restored. 做了一部分 and 今天不做 are today's own marks.
+  function effectiveMarks(marks, itemOf, ids) {
+    const result = {};
+    ids.forEach(id => {
+      const mark = marks[id], item = itemOf(id);
+      if(item?.stage === "completed") result[id] = {...(mark || {}), state: "done"};
+      else if(mark && !(mark.state === "done" && item)) result[id] = mark;
+    });
+    return result;
+  }
   function summaryEntries(root, value, fallback) {
-    const marks = value.marks || {};
     // Each entry is an item: show the item's own title and, under it, its next step.
     const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
     const itemOf = id => known.find(item => item.id === id);
+    const marks = effectiveMarks(value.marks || {}, itemOf, [...value.today.map(entry => entry.item_id), ...Object.keys(value.marks || {})]);
     // Entries the secretary has since dropped still show if the user already finished or moved them today.
     const listed = new Set(value.today.map(entry => entry.item_id));
     // A task the user deleted leaves today's list at once, without waiting for the secretary to republish it.

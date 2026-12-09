@@ -342,25 +342,30 @@ def mount_secretary_api(app, host, auth):
                 goal_id="__office__", payload={"verdict": verdict, "item_id": body.item_id, "text": body.text, "note": note},
                 created_at=host.clock.now()), actor)
 
+        def from_today(stage):
+            return Inbox(host.store).receive_user_message(
+                "Explicit item update from today's list: " + json.dumps({"item_id": body.item_id, "stage": stage}, ensure_ascii=False),
+                actor, body.item_id)
+
         def set_stage(stage):
             with host.store.transaction():
-                source = Inbox(host.store).receive_user_message(
-                    "Explicit item update from today's list: " + json.dumps({"item_id": body.item_id, "stage": stage}, ensure_ascii=False),
-                    actor, body.item_id)
-                return host.ledger.update_item(body.item_id, {"stage": stage}, host.ledger.item(body.item_id)["revision"], actor, [source])
+                return host.ledger.update_item(body.item_id, {"stage": stage}, host.ledger.item(body.item_id)["revision"], actor,
+                                               [from_today(stage)])
 
         try:
             if body.state == "clear":
-                previous = marks.clear(body.item_id)
-                if previous and previous["state"] == "done" and item["stage"] == "completed" and previous.get("previous_stage"):
-                    set_stage(previous["previous_stage"])   # undoing "done" reopens the item as it was
+                marks.clear(body.item_id)
+                # Today's ✓ follows the item: undoing it is the same as 恢复 on the 已完成 page, wherever it was done.
+                if item["stage"] == "completed":
+                    with host.store.transaction():
+                        host.ledger.restore_item(body.item_id, item["revision"], actor, [from_today("reopened")])
                 tell_secretary("undo")
                 return {"marks": marks.current()}
             if body.state == "done":
                 if item["stage"] != "completed":
                     set_stage("completed")
                     await host.stop_item_executions(body.item_id, actor)
-                marks.mark(body.item_id, "done", previous_stage=item["stage"] if item["stage"] != "completed" else None, text=body.text)
+                marks.mark(body.item_id, "done", text=body.text)
             else:
                 marks.mark(body.item_id, body.state, body.note, text=body.text)
                 tell_secretary("progress" if body.state == "progress" else "not_today", body.note)
@@ -438,7 +443,12 @@ def mount_secretary_api(app, host, auth):
             with host.store.transaction():
                 source = Inbox(host.store).receive_user_message(
                     "Explicit item restore: " + json.dumps({"item_id": item_id}), actor, item_id)
-                return host.ledger.restore_item(item_id, body.expected_revision, actor, [source])
+                restored = host.ledger.restore_item(item_id, body.expected_revision, actor, [source])
+            # Back on the list: a ✓ it got on Today's list goes too.
+            marks = TodayMarks(host.store, host.clock)
+            if (marks.current().get(item_id) or {}).get("state") == "done":
+                marks.clear(item_id)
+            return restored
         except (ValueError, PermissionError) as error:
             raise HTTPException(409, str(error)) from error
 

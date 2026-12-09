@@ -109,3 +109,16 @@ def test_errors_never_show_the_servers_own_words():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "never the server's words" in result.stdout
+
+
+def test_todays_check_follows_the_item():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/today_marks_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "follow the item" in result.stdout
