@@ -96,7 +96,7 @@ final class StatusItem: NSObject {
                 let model = service["model_state"] as? String ?? "unconfigured"
                 let setupFailed = ((service["setup"] as? [String: Any])?["ok"] as? Bool) == false
                 if self.workStopped {
-                    self.setStatus(stopConfirmed ? L("后台工作已停止，记录仍可查看") : L("后台停止未确认，Attention 尚未退出。请重试。"),.off);self.setPet(.sleep)
+                    self.setStatus(stopConfirmed ? L("后台工作已停止，记录仍可查看") : L("Attention 没能停下来，还没退出，再试一次。"),.off);self.setPet(.sleep)
                 } else if setupFailed {
                     // Attention can't start the user's tool (not there, too old); the window says why and offers "重新检查".
                     self.setStatus(L("秘书没能启动，打开工作窗口看原因"), .problem); self.setPet(.sleep)

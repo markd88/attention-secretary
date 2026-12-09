@@ -125,7 +125,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         if message.name == "exportLedger" {
             let completed: (Result<Data,Error>)->Void = { result in
                 guard case .success(let data) = result else {
-                    let alert = NSAlert(); alert.messageText = L("导出未成功，请检查本机后台连接。")
+                    let alert = NSAlert(); alert.messageText = L("导出没成功：连不上 Attention 后台。重新打开 Attention 后再试。")
                     alert.beginSheetModal(for: self.window); return
                 }
                 let panel = NSSavePanel(); panel.nameFieldStringValue = "secretary-ledger.md"
@@ -139,7 +139,7 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
                         }
                     }
                     catch {
-                        let alert = NSAlert(); alert.messageText = L("无法写入选择的位置。")
+                        let alert = NSAlert(); alert.messageText = L("这个位置存不了，换个文件夹试试。")
                         alert.beginSheetModal(for: self.window)
                     }
                 }

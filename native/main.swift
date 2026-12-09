@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .success:sender.reply(toApplicationShouldTerminate:true)
             case .failure:
                 self.quitting=false;sender.reply(toApplicationShouldTerminate:false)
-                let error=NSAlert();error.messageText=L("后台停止未确认，Attention 尚未退出。请重试。")
+                let error=NSAlert();error.messageText=L("Attention 没能停下来，还没退出，再试一次。")
                 error.runModal()
             }
         }

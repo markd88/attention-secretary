@@ -79,6 +79,25 @@
     try { render(root,value); } catch(error) { signatures.delete(id); throw error; }
     restoreState(root,kept);
   }
+  // The server's reasons are written for logs, not for the user. Known ones get a sentence of their own (and a refresh
+  // when the window was looking at an older state); anything else gets a plain fallback. error.detail keeps the
+  // server's words for the few callers whose server messages are written for the user (switching tools).
+  const SERVER_REASONS = [
+    [/revision changed|snapshot changed|reload before/i, "这件事刚被更新过，已经刷新，请再操作一次。", true],
+    [/item was deleted|already deleted/i, "这件事已经删除了。", true],
+    [/Decision changed|already resolved|another immutable answer|changed proposal/i, "这个问题已经回答过了。", true],
+    [/Background work is stopped/i, "工作暂停中，重新打开 Attention 后再试。"],
+    [/Interactive session|Interactive process|scoped connection/i, "没能打开这个会话，稍后再试。"],
+    [/project's own folder/i, "请选这个项目自己的文件夹，不要选整个用户目录。"],
+    [/Artifact integrity|Artifact not found/i, "这份结果打不开了：文件可能被移动、删除或改动过。"],
+    [/Work item not found|Unknown record/i, "找不到这件事了，可能已经删除。", true],
+  ];
+  function failureMessage(status, detail) {
+    if(status === 401 || status === 403) return t("和 Attention 后台的连接断了，请重新打开窗口。");
+    const known = SERVER_REASONS.find(([pattern]) => pattern.test(detail));
+    if(known && known[2] && typeof refresh === "function") { signatures.clear(); refresh(); }
+    return known ? t(known[1]) : t("没能完成，请再试一次。如果一直不行，重新打开 Attention。");
+  }
   async function api(path, body) {
     if(!capability) throw new Error(t("请从 Mac 应用打开工作窗口，建立本地连接。"));
     const response = await fetch(path,{
@@ -92,7 +111,7 @@
       let reason = null;
       if(response.status === 503) { try { reason = (await response.clone().json()).detail?.reason; } catch {} }
       if(reason) throw new Error(t("秘书离线：{reason}。消息没有发出，内容保留在输入框里，恢复后再发送。",{reason: offlineReasons[reason] || t("暂不可用")}));
-      const error = new Error(response.status === 401 || response.status === 403 ? t("本地连接或授权已失效，请重新打开窗口。") : response.status === 409 ? t("记录或授权已变化，请刷新后重试。") + detail : t("操作未成功（{code}）。",{code: response.status}) + detail);
+      const error = new Error(failureMessage(response.status, detail));
       error.status = response.status; error.detail = detail;   // the server's own words, for callers that show them as-is
       throw error;
     }
@@ -337,14 +356,7 @@
     return root;
   }
   async function artifact(ident) {
-    let response;
-    try { response = await api(`/v1/artifacts/${encodeURIComponent(ident)}`); }
-    catch(error) {
-      // Gone, or no longer the file that was saved: say that plainly instead of the server's integrity wording.
-      if(error.status === 404 || error.status === 409) throw new Error(t("这份结果打不开了：文件可能被移动、删除或改动过。"));
-      throw error;
-    }
-    const text = await response.text();
+    const text = await (await api(`/v1/artifacts/${encodeURIComponent(ident)}`)).text();
     $("artifact-content").replaceChildren(renderMarkdown(text));
     if(!$("artifact-dialog").open) $("artifact-dialog").showModal();
   }
@@ -766,7 +778,7 @@
     renderTrouble();
     // Work paused (an explicit stop, or an update that paused it) says so; it isn't a model problem.
     if(status.service.work_stopped) { announce(t("工作已暂停。重新打开 Attention 就会继续。")); return; }
-    announce(status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。") : status.service.model_state === "disabled" ? t("已选择模型，但后台尚未允许调用，秘书离线。") : status.service.model_state === "error" ? t("上一轮执行未完成，已收到的输入和记录都保留着。请查看待决策事项。") : "");
+    announce(status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。") : status.service.model_state === "disabled" ? t("秘书还没开始工作。重新打开 Attention 试试。") : status.service.model_state === "error" ? t("秘书上一轮没做完，你发的消息和记录都还在。看看「需要你拍板」里有没有要处理的。") : "");
   }
   async function refresh() {
     if(refreshing) return;
@@ -1126,7 +1138,7 @@
   const inputs = createTerminalInputQueue(async (key,data) => {
     const controller = new AbortController(), timer = setTimeout(()=>controller.abort(),10000);
     try {
-      if(!capability) throw new Error(t("本地连接或授权已失效，请重新打开窗口。"));
+      if(!capability) throw new Error(t("和 Attention 后台的连接断了，请重新打开窗口。"));
       const response = await fetch(`/v1/terminals/${encodeURIComponent(key)}/input`,{method:"POST",cache:"no-store",
         headers:{Authorization:`Bearer ${capability}`,"Content-Type":"application/json"},body:JSON.stringify({data}),signal:controller.signal});
       if(!response.ok) throw new Error(String(response.status));
@@ -1138,7 +1150,7 @@
     if(term.key!==key) return;
     root.replaceChildren(); root.hidden=!inputs.blocked(key);
     if(root.hidden) return;
-    root.append(node("span",t("输入发送结果未知，已暂停。请核对终端，避免重复执行。")));
+    root.append(node("span",t("不确定刚才的消息有没有发出去，先看一眼终端，避免发两遍。")));
     root.append(button(t("复制保留的输入"),async()=>{
       const value=inputs.retained(key); await navigator.clipboard.writeText(value.uncertain+value.unsent);
     }));
@@ -1175,7 +1187,7 @@
           });
           wrap.append(tabButton,close); root.append(wrap);
         });
-        if(!value.tabs.length) empty(root,data.available ? t("秘书终端正在启动……") : t("模型连接未就绪，终端暂不可用。"));
+        if(!value.tabs.length) empty(root,data.available ? t("秘书终端正在启动……") : t("秘书还没准备好，稍等一下。"));
         if(!value.tabs.length && !data.available) setTerminalLoading(false);  // nothing is starting: don't pretend
       });
       if(selectedPage === "terminal" && !term.key && term.tabs.length) openTerminal(term.tabs[0].key);
@@ -1249,7 +1261,7 @@
             const line = frame.split("\n").find(entry => entry.startsWith("data: "));
             if(!line) continue;
             const chunk = JSON.parse(line.slice(6));
-            if(chunk.truncated || chunk.start > offset) xterm.write("\r\n["+t("输出缓冲已截断，较早内容不可用。")+"]\r\n");
+            if(chunk.truncated || chunk.start > offset) xterm.write("\r\n["+t("更早的内容太长，已经不显示了。")+"]\r\n");
             if(chunk.data) { const bytes = Uint8Array.from(atob(chunk.data),c => c.charCodeAt(0)); xterm.write(bytes); terminalOutputArrived(bytes);
               if(key === "secretary") refreshAfterReply(); }
             offset = chunk.offset;
