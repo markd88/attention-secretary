@@ -221,8 +221,6 @@ window.ATTENTION_STRINGS = {
     "结果": "Result",
     "补充结果": "Add the result",
     "关于「{title}」：结果是": "About “{title}”: the result is ",
-    "说说做到哪了 →": "Say how far it got →",
-    "先不说": "Not now",
     "还没做": "Not yet",
     "去发出 →": "Go send it →",
     "秘书那里有一条你没发出的消息，发出后秘书才会处理你刚才的改动。": "There's an unsent message to the secretary; it handles your latest changes once that's sent.",

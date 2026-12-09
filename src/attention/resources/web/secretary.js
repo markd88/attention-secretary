@@ -226,8 +226,7 @@
         next.append(inlineMarkdown(t("下一步：{text}",{text:item.next_action}))); copyableInline(next); wrap.append(next);
       }
       // The circle always opens the same menu: today's states, the current one highlighted, and 还没做 once marked.
-      // Choosing another state switches to it (leaving 做完了 reopens the item). After 做了一部分 the same spot asks
-      // whether to say how far it got ("tell").
+      // Choosing another state switches to it (leaving 做完了 reopens the item). A ◐ row has 说说进展 → beside it.
       const showChoices = step => {
         wrap.querySelector(".today-choices")?.remove();
         todayChoicesFor = {id: entry.item_id, step};
@@ -240,27 +239,19 @@
           if(mark?.state === state) { close(); wrap.querySelector(".today-choices")?.remove(); return; }
           then(); await markToday(entry,state);
         };
-        if(step === "tell") choices.append(
-          choose("说说做到哪了 →",async () => { close(); signatures.delete("today-items"); renderToday(); tellProgress(title); }),
-          choose("先不说",async () => { close(); signatures.delete("today-items"); renderToday(); }));
-        else {
-          choices.append(
-            choose("做完了",set("done"),mark?.state === "done"),
-            choose("做了一部分",set("progress",() => { todayChoicesFor = {id: entry.item_id, step: "tell"}; }),mark?.state === "progress"),
-            choose("今天不做",set("skip"),mark?.state === "skip"));
-          if(mark) choices.append(choose("还没做",set("clear")));
-        }
+        choices.append(
+          choose("做完了",set("done"),mark?.state === "done"),
+          choose("做了一部分",set("progress"),mark?.state === "progress"),
+          choose("今天不做",set("skip"),mark?.state === "skip"));
+        if(mark) choices.append(choose("还没做",set("clear")));
         wrap.append(choices);
       };
       circle.addEventListener("click",() => {
         if(wrap.querySelector(".today-choices")) { wrap.querySelector(".today-choices").remove(); todayChoicesFor = null; return; }
         showChoices("mark");
       });
-      // A redraw while a menu is open (the window refreshes every few seconds) shows it again; the "tell" step only
-      // while the row is still ◐.
-      if(todayChoicesFor?.id === entry.item_id) {
-        if(todayChoicesFor.step === "mark" || mark?.state === "progress") showChoices(todayChoicesFor.step); else todayChoicesFor = null;
-      }
+      // A redraw while the menu is open (the window refreshes every few seconds) shows it again.
+      if(todayChoicesFor?.id === entry.item_id) showChoices(todayChoicesFor.step);
       return wrap;
     };
     open.forEach(entry => root.append(row(entry)));

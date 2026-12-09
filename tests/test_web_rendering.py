@@ -126,15 +126,14 @@ def test_todays_check_follows_the_item():
 
 def test_the_circle_always_opens_the_same_menu():
     """User feedback 2026-12-09: ◐ opened a menu but ✓ undid at once. Now every state opens the same menu: 做完了 /
-    做了一部分 / 今天不做 with the current one highlighted, plus 还没做 once marked; after 做了一部分 the same spot asks
-    说说做到哪了 → or 先不说."""
+    做了一部分 / 今天不做 with the current one highlighted, plus 还没做 once marked. A ◐ row keeps 说说进展 →."""
     from pathlib import Path
     web = (Path(__file__).resolve().parents[1] / "src/attention/resources/web/secretary.js").read_text()
     menu = web.split("const showChoices = step =>", 1)[1].split("circle.addEventListener", 1)[0]
     for label, state in (("做完了", "done"), ("做了一部分", "progress"), ("今天不做", "skip")):
         assert f'choose("{label}",set("{state}"' in menu and f'mark?.state === "{state}")' in menu
     assert 'if(mark) choices.append(choose("还没做",set("clear")));' in menu
-    assert 'choose("说说做到哪了 →"' in menu and "tellProgress(title)" in menu and 'choose("先不说"' in menu
+    assert "说说做到哪了" not in menu and "先不说" not in menu   # 说说进展 → beside a ◐ is enough
     click = web.split('circle.addEventListener("click",() => {', 1)[1].split("});", 1)[0]
     assert "markToday" not in click                                                  # never acts straight away
     assert 'function tellProgress(title) { return prefillSecretary(t("关于「{title}」：今天做了",{title})); }' in web
