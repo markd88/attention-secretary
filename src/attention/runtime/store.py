@@ -129,7 +129,9 @@ class RuntimeStore:
                 )
             except sqlite3.IntegrityError as error:
                 raise ValueError("Conflicting event ID or run sequence") from error
-            return event.event_id
+        from attention.eventlog import of
+        of(self).record("event_queued", kind=event.kind, source=event.source, event_id=event.event_id)
+        return event.event_id
 
     def pending(self, goal_id: str | None = None) -> list[RuntimeEvent]:
         with self.transaction() as connection:

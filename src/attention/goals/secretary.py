@@ -17,6 +17,7 @@ from attention.agents.worker_tools import WorkerTools
 from attention.business.ledger import Ledger
 from attention.contracts import ActorContext, GoalContract, RunRequest, RuntimeEvent
 from attention.delivery import DeliveryService
+from attention.eventlog import of as events_of
 from attention.goals.checkpoints import CheckpointService
 from attention.goals.executions import ExecutionRegistry
 from attention.goals.policy import Policy
@@ -419,6 +420,7 @@ class SecretaryCoordinator:
         with self.store.transaction() as connection:
             previous = connection.execute("SELECT value_json FROM settings WHERE key='secretary_tool'").fetchone()
             if previous and json.loads(previous[0]) != tool:
+                events_of(self).record("tool_switch", key="secretary", before=json.loads(previous[0]), after=tool)
                 connection.execute("UPDATE inbox_events SET state='ignored' WHERE source='host' "
                                    "AND kind='secretary.handoff' AND state='pending'")
                 ident = str(uuid4())
@@ -884,6 +886,7 @@ class SecretaryCoordinator:
         offered). Without it this is your own initiative: don't start work that way; offer the first step and wait for
         the user's yes (attention-dispatch Skill). The Host still limits it to first-round research of an item not
         started yet, no project folder, no session yet, and queues it over capacity."""
+        events_of(self).record("execution_request", item=item_id, asked="user" if requested_by else "initiative")
         if requested_by is not None:
             self.ledger._require_user_word([requested_by], "ask for this work")
         elif mode == "managed":

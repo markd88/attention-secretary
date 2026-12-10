@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt
 
 from attention.contracts import ActorContext, RuntimeEvent
+from attention.eventlog import of as events_of
 from attention.runtime.store import encode
 
 
@@ -79,6 +80,8 @@ class ExecutionRegistry:
                 (ident, item_id, tool, mode, encode(handoff), encode(locator),
                  encode({**CAPABILITIES[tool], "verification": "implemented_not_live_verified"}), stamp, stamp),
             )
+        events_of(self.store).record("execution_start", execution=ident, item=item_id, tool=tool, mode=mode,
+                                     by=actor.kind)
         return {**self.get(ident), "created": True}
 
     def link_user_session(self, item_id, session_id, workspace, actor):
@@ -217,6 +220,7 @@ class ExecutionRegistry:
             connection.execute(
                 "UPDATE executions SET state='stopped',updated_at=? WHERE execution_id=?", (stamp, ident)
             )
+        events_of(self.store).record("execution_stop", execution=ident)
 
     def receive(self, ident, report):
         """Caller must authenticate the execution identity before entering this method."""
@@ -264,6 +268,7 @@ class ExecutionRegistry:
                     "WHERE execution_id=?",
                     (parsed.sequence, now.isoformat(), parsed.summary, state, now.isoformat(), ident),
                 )
+                events_of(self.store).record("execution_report", execution=ident, kind=parsed.kind, state=state)
                 if parsed.session_id:
                     locator = {**execution["locator"], "session_id": parsed.session_id}
                     connection.execute(

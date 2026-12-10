@@ -90,6 +90,11 @@ def build_host(paths, settings, profile=None, *, user_claude=None):
     supervisor = RunSupervisor(store, repo, quota, policy, adapter, clock)
     sources, artifacts = SourceRegistry(store, paths), ArtifactStore(store, paths)
     host = SecretaryCoordinator(repo, store, policy, DecisionService(store), supervisor, artifacts, sources, adapter, clock)
+    from attention import __version__, channel
+    from attention.eventlog import EventLog
+    host.events = store.events = EventLog(paths.root_dir / "logs")
+    host.events.record("host_start", version=__version__, channel=channel.CHANNEL, tool=host._secretary_tool(),
+                       pid=os.getpid())
     from attention.runtime.file_retention import RuntimeFileRetention
     host.runtime_files = RuntimeFileRetention(paths, store, clock)
     from attention.release import UpdateCheck
@@ -341,6 +346,9 @@ async def serve(paths, settings, profile=None, *, host=None, enable_model=False)
         await asyncio.gather(watcher, return_exceptions=True)
         listener.close()
         lock.close()
+        from attention.eventlog import of
+        of(host).record("host_stop")
+        of(host).close()
     return 0
 
 

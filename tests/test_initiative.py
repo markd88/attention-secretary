@@ -247,3 +247,15 @@ def test_research_delivering_after_the_item_ended_leaves_it_ended(office, ending
     with host.store.transaction() as connection:
         found = connection.execute("SELECT COUNT(*) FROM business_search WHERE id=?", (item["id"],)).fetchone()[0]
     assert found == (0 if ending == "deleted" else 1)
+
+
+def test_executor_starts_are_logged_with_who_asked(office):
+    import json as _json
+    host, clock = office
+    item = ready_item(host)
+    assert research(host, item["id"])["status"] == "ok"
+    log = host.events.folder / "events.log"
+    events = [_json.loads(line) for line in log.read_text().splitlines()]
+    assert any(e["event"] == "execution_request" and e["asked"] == "initiative" and e["item"] == item["id"] for e in events)
+    assert any(e["event"] == "execution_start" and e["item"] == item["id"] for e in events)
+    assert item["title"] not in log.read_text()

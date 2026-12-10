@@ -21,6 +21,7 @@ import termios
 import time
 from uuid import uuid4
 
+from attention.eventlog import of as events_of
 from attention.contracts import RunContext, RunRequest
 from attention.runtime.store import encode
 
@@ -194,6 +195,8 @@ class TerminalManager:
             supervisor._set_state(request.run_id, "failed")
             supervisor.quota.release(request.run_id)
             raise
+        events_of(self.host).record("terminal_open", key=key, tool=getattr(request, "tool", "claude"),
+                                    role=request.role, pid=terminal.process.pid, user=bool(user_initiated))
         if launch:
             terminal.prompted, terminal.idle = True, False  # it starts working on the prompt right away
         if first_message:
@@ -587,6 +590,8 @@ class TerminalManager:
                     terminal.awaiting_submit = False
                     terminal.host_delivery_id = None
                 self._record_prompt(terminal, payload.get("prompt"), host_typed)
+                terminal.turn_started = time.time()
+                events_of(self.host).record("turn_start", key=terminal.key, by="host" if host_typed else "user")
                 continue
             # StopFailure: the turn ended on an API error (e.g. the gateway was unreachable). It is over all the same;
             # without it the session would look busy forever. What it was given is not replayed (it may have acted).
@@ -600,6 +605,10 @@ class TerminalManager:
                     continue
                 terminal.last_turn = payload["turn_id"]
             terminal.idle = True
+            started = getattr(terminal, "turn_started", None)
+            events_of(self.host).record("turn_end", key=terminal.key, failed=failed,
+                                        secs=round(time.time() - started, 1) if started else None)
+            terminal.turn_started = None
             if failed:
                 terminal.retry_after = time.time() + self.failure_pause  # don't hammer a model service that just failed
                 if self.on_turn_failure:
@@ -631,6 +640,9 @@ class TerminalManager:
         self._drain(terminal)
         self._read_hooks(terminal)
         terminal.exit_code = terminal.process.returncode if terminal.process.returncode is not None else -signal.SIGKILL
+        events_of(self.host).record("terminal_exit", key=terminal.key, code=terminal.exit_code,
+                                    closing_secs=round(time.monotonic() - terminal.closing_since, 2)
+                                    if terminal.closing_since is not None else None)
         terminal.process = None
         if terminal.inflight:
             if terminal.delivery_id:
@@ -801,19 +813,31 @@ class TerminalManager:
 
     def can_inject(self, key):
         terminal = self.get(key)
+        if terminal is None:
+            return False
+        reason = self._hold_reason(terminal)
+        if reason != getattr(terminal, "hold_reason", None):   # logged when it changes, not on every check
+            terminal.hold_reason = reason
+            events_of(self.host).record("terminal_hold" if reason else "terminal_ready", key=key, reason=reason)
+        return reason is None
+
+    def _hold_reason(self, terminal):
+        """Why the Host must not type into this terminal now, or None when it may."""
         now = time.time()
-        if terminal is None or getattr(terminal,"user_draft_pending",False) or now - terminal.opened_at < self.startup_grace:
-            return False
+        if getattr(terminal,"user_draft_pending",False):
+            return "draft"
+        if now - terminal.opened_at < self.startup_grace:
+            return "starting"
         if now - terminal.last_user_input < self.typing_grace:
-            return False
+            return "typing"
         if terminal.awaiting_trust or getattr(terminal, "awaiting_login", False):
-            return False  # never type into the "trust this folder?" question or the sign-in screen
+            return "trust" if terminal.awaiting_trust else "login"  # never type into the trust question or sign-in
         if now < terminal.retry_after:
-            return False  # its last turn failed on a model-service error: give the service a moment
+            return "retry"  # its last turn failed on a model-service error: give the service a moment
         if not terminal.prompted and (not terminal.buffer or now - terminal.last_activity < 1.0):
-            return False  # a fresh session: wait until its first screen has settled (a trust question may be on it)
+            return "settling"  # a fresh session: wait until its first screen has settled (a trust question may be on it)
         # A fresh session is waiting for its first prompt; afterwards only the Stop hook marks it idle.
-        return terminal.idle or not terminal.prompted
+        return None if terminal.idle or not terminal.prompted else "busy"
 
     async def inject(self, key, text, event_ids=(), note: str | None = None):
         """Type `text` in and submit it. With `note`, the screen shows only `text` (keep it one short line) and
@@ -825,6 +849,7 @@ class TerminalManager:
             text, note = text + "\n\n" + note, None
         if note:
             terminal.host_delivery_id = _pending_note(terminal, text, note)
+        events_of(self.host).record("inject", key=key, events=len(event_ids), chars=len(text), note=bool(note))
         terminal.prompted = True
         terminal.inflight.extend(event_ids)
         self.deliveries.phase(terminal.delivery_id, "sending", terminal.host_delivery_id)
@@ -897,6 +922,7 @@ class TerminalManager:
         for terminal in list(self.terminals.values()):
             if key is not None and terminal.key != key or terminal.process is None:
                 continue
+            events_of(self.host).record("terminal_close", key=terminal.key)
             try:
                 os.killpg(terminal.process.pid, signal.SIGTERM)
             except OSError:
