@@ -4,6 +4,15 @@
 // src/attention/i18n.py and native/Strings.swift). tests/test_i18n.py checks that no string is missing.
 window.ATTENTION_STRINGS = {
   en: {
+    "返回": "Back",
+    "安装指引 ↗": "Installation guide ↗",
+    "重新检测": "Check again",
+    "正在检测…": "Checking…",
+    "在这台 Mac 上设置": "Set up on this Mac",
+    "设置 {tool}": "Set up {tool}",
+    "未检测到 {tool}。如果刚装好，可以重新检测。": "{tool} wasn’t detected. If you just installed it, check again.",
+    "已检测到 {tool}": "{tool} is ready",
+    "仍未检测到 {tool}。请按安装指引设置后再试。": "{tool} still wasn’t detected. Follow the installation guide and try again.",
     // page frame and navigation
     "选择文件夹": "Choose folder",
     "Attention · 个人秘书": "Attention · Personal secretary",
@@ -111,7 +120,6 @@ window.ATTENTION_STRINGS = {
     "秘书会在 {tool} 上新开一个会话。事项、待办和你的偏好都存在 Attention 里，不会丢。已有任务继续用原来的工具。": "The secretary starts a new session in {tool}. Your items, to-dos and preferences are kept in Attention, so nothing is lost. Existing tasks keep their tool.",
     "到「{name}」页面，在终端里按提示登录 {tool}。登录好之后秘书会自己接着干活。": "Open the {name} page and sign in to {tool} in its terminal. The secretary carries on once you're signed in.",
     "来自你的 Claude": "From your Claude", "来自你的 Codex": "From your Codex", "Attention 自带": "Built into Attention", "秘书帮你装的": "Installed by the secretary", "插件": "Plugin",
-    "在你的 Claude 里找不到了": "No longer in your Claude", "在你的 Codex 里找不到了": "No longer in your Codex",
     "你的 Claude 里还没有可用的。可以直接跟秘书说要加什么。": "Nothing available in your Claude yet. Ask the secretary to add something.",
     "你的 Codex 里还没有可用的。可以直接跟秘书说要加什么。": "Nothing available in your Codex yet. Ask the secretary to add something.",
     "秘书人格": "Persona",
@@ -203,7 +211,6 @@ window.ATTENTION_STRINGS = {
     "之后可以在设置里改": "You can change this later in Settings",
     "AI 工具": "AI tool",
     "秘书和新任务用它；已有任务继续用原来的工具": "Used by the secretary and new tasks; existing tasks keep their tool",
-    "（没检测到）": " (not found)",
     "秘书现在用 Codex：下面列的是你 Codex 里的 Skill，勾选只对秘书生效，不会改你的 Codex 设置。": "The secretary uses Codex: these are the Skills in your Codex. Ticking applies to the secretary only and doesn't change your Codex settings.",
     "这个任务原来是用 Claude Code 做的，但现在 Claude Code 用不了（找不到命令，或运行出错）。": "This task was started with Claude Code, but Claude Code can't be used now (the command is missing or fails to run).",
     "这个任务原来是用 Codex 做的，但现在 Codex 用不了（找不到命令，或运行出错）。": "This task was started with Codex, but Codex can't be used now (the command is missing or fails to run).",

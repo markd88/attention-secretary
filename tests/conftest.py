@@ -38,6 +38,12 @@ def private_claude_config(tmp_path_factory, monkeypatch):
     return config
 
 
+@pytest.fixture(autouse=True)
+def isolate_bundled_codex(tmp_path, monkeypatch):
+    from attention.agents import codex
+    monkeypatch.setattr(codex, "SYSTEM_APPLICATIONS", tmp_path / "Applications")
+
+
 @pytest.fixture
 def case(tmp_path):
     # A user file outside Attention's data folder, for tests about what agents may touch.

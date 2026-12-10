@@ -282,6 +282,11 @@ def mount_secretary_api(app, host, auth):
         return {"available": host.tools_available(), "recent": host.recent_tool(), "chosen": host.tool_chosen(),
                 "current": host.task_tool()}
 
+    @app.post("/v1/tools/recheck")
+    async def recheck_tools(request: Request):
+        auth.require_user(request, write=True)
+        return {"available": await asyncio.to_thread(host.recheck_tools)}
+
     @app.post("/v1/settings/task-tool")
     async def choose_task_tool(body: TaskTool, request: Request):
         """Which CLI new task sessions use. Existing tasks keep the one they were started with."""

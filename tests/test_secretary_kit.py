@@ -135,6 +135,9 @@ def test_settings_page_api(office):
     app.state.auth.bind_origin("http://127.0.0.1:8765")
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     headers = {"Authorization": "Bearer " + app.state.auth.ui_token, "Origin": "http://127.0.0.1:8765"}
+    assert client.post("/v1/tools/recheck").status_code == 401
+    tools = client.post("/v1/tools/recheck", headers=headers).json()["available"]
+    assert set(tools) == {"claude", "codex"}
     listed = client.get("/v1/secretary/kit", headers=headers).json()["skills"]
     assert len([s for s in listed if s["source"] != "builtin"]) == 2
     assert {s["name"] for s in listed if s["source"] == "builtin"} >= {"attention-intake", "attention-today", "shuorenhua"}
@@ -217,3 +220,16 @@ def test_codex_command_line_switches_skills_off_for_one_session(tmp_path):
     assert not any(v.startswith("skills.config=") for v in codex.argv(Path("/bin/codex"), tmp_path, mcp, tmp_path / "h.jsonl"))
 
 
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_listing_omits_saved_capabilities_no_longer_installed(tmp_path, private_claude_config, tool):
+    kit = SecretaryKit(tmp_path / "attention", claude_home(tmp_path, private_claude_config))
+    config = kit.config()
+    stale = [{"kind": "skill", "id": "gone"}, {"kind": "plugin", "id": "gone-plugin"}]
+    config["skills"].extend(stale)
+    config["codex_skills"] = stale
+    config["mcp"].append({"id": "gone-server", "source": "claude"})
+    kit._write(config)
+    listing = kit.listing(tool)
+    assert all(not row["id"].startswith("gone") for row in listing["skills"] + listing["mcp"])

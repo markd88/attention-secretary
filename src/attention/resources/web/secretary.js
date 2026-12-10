@@ -140,6 +140,10 @@
     document.querySelectorAll("[data-page]").forEach(el => {
       if(el.dataset.page === name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");
     });
+    if(name === "settings" && office && fresh) {
+      json("/v1/tools/recheck",{}).then(result => { office.tools = result.available; renderTaskTool(); })
+        .catch(error => announce(error.message));
+    }
     if(name === "about" && capability) loadCommunity();
     if(name === "done" && capability) loadDone().catch(error => announce(error.message));
     window.scrollTo({top:0,behavior:"instant"});
@@ -1391,7 +1395,7 @@
   let kitTool = "claude";  // the Skills listed are from the secretary's tool
   // One list per tab: everything the secretary could use, ticked when it does. Ticking adds, unticking removes.
   function kitRow(item, used, kind) {
-    const row = node("label","","kit-row" + (item.missing ? " missing" : ""));
+    const row = node("label","","kit-row");
     const builtin = item.source === "builtin";   // Attention's own Skills are always on
     const box = document.createElement("input"); box.type = "checkbox"; box.checked = used; box.dataset.write = ""; box.disabled = !fresh || builtin;
     if(builtin) box.dataset.builtin = "";
@@ -1402,9 +1406,9 @@
     });
     const text = node("div","","kit-text");
     text.append(node("strong",item.name || item.id));
-    const meta = [item.kind === "plugin" ? t("插件") : null, KIT_SOURCE[item.source], item.missing ? (kitTool === "codex" ? t("在你的 Codex 里找不到了") : t("在你的 Claude 里找不到了")) : null].filter(Boolean).join(" · ");
+    const meta = [item.kind === "plugin" ? t("插件") : null, KIT_SOURCE[item.source]].filter(Boolean).join(" · ");
     if(meta) text.append(node("span",meta,"kit-meta"));
-    if(item.description && !item.missing) text.append(node("p",item.description,"kit-desc"));
+    if(item.description) text.append(node("p",item.description,"kit-desc"));
     row.append(box, text);
     return row;
   }
@@ -1565,22 +1569,47 @@
   setInterval(() => { if(!document.hidden && capability) refresh(); },5000);
   recordStatic(); translateStatic();
   $("language").value = lang;
-  // Which CLI new task sessions use; shown once Codex is installed next to Claude Code.
+  const toolNames = {claude:"Claude Code", codex:"Codex"};
+  let guideTool = null, detecting = false;
+  function closePicker(focus = false) {
+    $("tool-popup").hidden = true;
+    $("task-tool").setAttribute("aria-expanded","false");
+    guideTool = null;
+    if(focus) $("task-tool").focus();
+  }
   function renderTaskTool() {
-    const tools = office?.tools || {}, row = $("task-tool-row");
-    // Both choices always show; one that isn't on this computer can't be picked.
-    [...$("task-tool").options].forEach(option => {
-      option.disabled = !tools[option.value];
-      option.textContent = option.value === "codex" ? "Codex" : "Claude Code";
-      if(!tools[option.value]) option.textContent += t("（没检测到）");
-    });
-    $("kit-codex-note").hidden = office?.task_tool !== "codex";
-    // Switching only while the secretary is idle, so nothing it is doing gets cut off.
-    if(!toolChecking) {
-      $("task-tool").disabled = !!office?.secretary_busy;
-      const note = $("task-tool-status");
-      if(office?.secretary_busy) { note.textContent = t("秘书还在忙，为了不打断它手上的事，等它空闲了再换。"); note.hidden = false; note.dataset.kind = "busy"; }
-      else if(note.dataset.kind === "busy") { note.hidden = true; note.dataset.kind = ""; }
+    const tools = office?.tools || {}, current = office?.task_tool || "claude";
+    $("task-tool").textContent = toolNames[current];
+    $("task-tool").disabled = !office || toolChecking;
+    $("kit-codex-note").hidden = current !== "codex";
+    const note = $("task-tool-status");
+    note.hidden = !office?.secretary_busy;
+    note.textContent = note.hidden ? "" : t("秘书还在忙，为了不打断它手上的事，等它空闲了再换。");
+    if(!$("tool-popup").hidden) {
+      $("tool-guide").hidden = !guideTool;
+      $("tool-options").hidden = !!guideTool;
+      if(!guideTool) renderOnce("tool-options",[lang,current,tools,office?.secretary_busy],root => {
+        for(const [id,name] of Object.entries(toolNames)) {
+          const option = node("button","","tool-option"); option.type = "button";
+          const label = node("span",name);
+          if(!tools[id]) label.append(node("small",t("在这台 Mac 上设置")));
+          option.append(label,node("span",tools[id] ? (current === id ? "✓" : "") : "›","tool-symbol"));
+          option.disabled = !!(tools[id] && current !== id && office?.secretary_busy);
+          option.onclick = () => {
+            if(!tools[id]) {
+              guideTool = id;
+              $("tool-guide-name").textContent = t("设置 {tool}",{tool:name});
+              $("tool-guide-status").textContent = t("未检测到 {tool}。如果刚装好，可以重新检测。",{tool:name});
+              $("tool-install-guide").href = id === "codex" ? "https://developers.openai.com/codex/cli/" : "https://code.claude.com/docs/en/setup";
+              renderTaskTool(); $("tool-back").focus();
+            } else {
+              closePicker(true);
+              if(current !== id) confirmTool(id);
+            }
+          };
+          root.append(option);
+        }
+      });
     }
     // Tasks whose tool can't be used now: offer to continue them all in the other one.
     const NAMES = {claude:"Claude Code", codex:"Codex"}, stranded = office?.stranded || {};
@@ -1592,7 +1621,7 @@
       $("stranded-move").textContent = t("一起改用 {tool}",{tool: NAMES[other]});
       $("stranded-move").dataset.tool = other;
     }
-    if(document.activeElement !== $("task-tool") && !toolChecking) $("task-tool").value = office?.task_tool || "claude";
+
   }
   $("stranded-move").addEventListener("click",async () => {
     const button = $("stranded-move"); button.disabled = true;
@@ -1616,8 +1645,7 @@
   }
   function closeToolDialog() {
     toolChecking = false;
-    $("task-tool").value = office?.task_tool || "claude";
-    $("task-tool").disabled = !!office?.secretary_busy;
+    renderTaskTool();
     if($("tool-dialog").open) $("tool-dialog").close();
   }
   async function switchTool(chosen) {
@@ -1633,13 +1661,44 @@
         [[t("知道了"), closeToolDialog], [t("重新检查"), () => switchTool(chosen), true]]);
     }
   }
-  $("task-tool").addEventListener("change",() => {
-    const chosen = $("task-tool").value, name = chosen === "codex" ? "Codex" : "Claude Code";
+  function confirmTool(chosen) {
+    const name = toolNames[chosen];
     if(chosen === (office?.task_tool || "claude")) return;
     toolChecking = true;
     toolDialog("confirm", t("换成 {tool}？",{tool: name}),
       t("秘书会在 {tool} 上新开一个会话。事项、待办和你的偏好都存在 Attention 里，不会丢。已有任务继续用原来的工具。",{tool: name}),
       [[t("取消"), closeToolDialog], [t("换"), () => switchTool(chosen), true]]);
+  }
+  $("task-tool").onclick = () => {
+    if(!$("tool-popup").hidden) return closePicker();
+    $("tool-popup").hidden = false;
+    $("task-tool").setAttribute("aria-expanded","true");
+    renderTaskTool();
+    $("tool-options").querySelector("button:not(:disabled)")?.focus();
+  };
+  $("tool-back").onclick = () => {
+    guideTool = null; renderTaskTool(); $("tool-options").querySelector("button:not(:disabled)")?.focus();
+  };
+  $("tool-recheck").onclick = async () => {
+    if(detecting || !guideTool) return;
+    const id = guideTool, button = $("tool-recheck");
+    detecting = true; button.disabled = true; button.textContent = t("正在检测…");
+    try {
+      office.tools = (await json("/v1/tools/recheck",{})).available;
+      if(guideTool !== id) return;
+      if(office.tools[id]) {
+        $("tool-back").click();
+        announce(t("已检测到 {tool}",{tool:toolNames[id]}),"success");
+      } else $("tool-guide-status").textContent = t("仍未检测到 {tool}。请按安装指引设置后再试。",{tool:toolNames[id]});
+    } catch(error) { announce(error.message); }
+    finally { detecting = false; button.disabled = false; button.textContent = t("重新检测"); }
+  };
+  document.addEventListener("click",event => { if(!event.target.closest(".tool-picker")) closePicker(); });
+  $("task-tool-row").addEventListener("keydown",event => {
+    if(event.key === "Escape" && !$("tool-popup").hidden) { event.preventDefault(); closePicker(true); }
+  });
+  $("task-tool-row").addEventListener("focusout", event => {
+    if(event.relatedTarget && !$("task-tool-row").contains(event.relatedTarget)) closePicker();
   });
   // Esc closes the dialog only when it isn't checking.
   $("tool-dialog").addEventListener("cancel", event => {

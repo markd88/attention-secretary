@@ -93,3 +93,14 @@ def test_hook_trust_waits_for_sign_in(tmp_path):
     started = time.monotonic()
     assert codex.trust_own_hooks(fake, tmp_path, tmp_path / "hook", {"PATH": "/usr/bin"}, timeout=20) == "needs_login"
     assert time.monotonic() - started < 10
+
+
+def test_codex_discovery_uses_chatgpt_bundle_after_terminal_paths(tmp_path):
+    home = tmp_path / "home"
+    bundled = tmp_path / "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+    terminal = tmp_path / "bin/codex"
+    env = {"HOME": str(home), "PATH": str(terminal.parent)}
+    for path in (bundled, terminal):
+        path.parent.mkdir(parents=True)
+        path.touch(mode=0o755)
+        assert codex.find(env) == path

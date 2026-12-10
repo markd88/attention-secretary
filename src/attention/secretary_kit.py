@@ -251,21 +251,21 @@ class SecretaryKit:
         config = self.config()
         pools, own = self._pools(tool), self._own_skills()
         claude_mcp = self._claude_mcp()
-        missing = tr("在你的 Codex 里找不到了") if tool == "codex" else tr("在你的 Claude 里找不到了")
         public = lambda item: {k: v for k, v in item.items() if k != "skill_files"}
         used_skills, used_mcp = [], []
         theirs = self._tool_entries(config, tool, pools)
         for entry in [e for e in config["skills"] if e.get("source") == "attention"] + theirs:
             pool = own if entry.get("source") == "attention" else pools.get(entry["kind"], {})
             item = pool.get(entry["id"])
-            used_skills.append(public(item) if item else {**entry, "name": entry["id"], "description": missing, "missing": True})
+            if item:
+                used_skills.append(public(item))
         for entry in config["mcp"]:
             if entry.get("source") == "attention":
                 used_mcp.append({"id": entry["id"], "name": entry["id"], "source": "attention", "description": _describe_mcp(entry.get("config", {}))})
             else:
                 item = claude_mcp.get(entry["id"])
-                used_mcp.append({k: v for k, v in item.items() if k != "config"} if item else
-                                {"id": entry["id"], "name": entry["id"], "description": tr("在你的 Claude 里找不到了"), "missing": True})
+                if item:
+                    used_mcp.append({k: v for k, v in item.items() if k != "config"})
         taken_skills = {(e["kind"], e["id"]) for e in theirs}
         taken_mcp = {e["id"] for e in config["mcp"]}
         return {

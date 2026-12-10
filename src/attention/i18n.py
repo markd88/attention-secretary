@@ -115,8 +115,6 @@ EN = {
     "Skill 名字无效": "Invalid Skill name",
     "MCP 名字无效": "Invalid MCP server name",
     "MCP 配置需要 command（本机程序）或 url（远程服务）": "An MCP server needs a command (local program) or a url (remote service)",
-    "在你的 Claude 里找不到了": "No longer in your Claude",
-    "在你的 Codex 里找不到了": "No longer in your Codex",
     "没检测到 Codex：在你的终端里找不到 codex 命令。": "Codex not found: there's no codex command in your Terminal.",
     "秘书还在忙，为了不打断它手上的事，等它空闲了再换。": "The secretary is busy. To avoid cutting off what it's doing, switch once it's idle.",
     "Codex 没能启动。在终端运行 `codex` 看看报什么错。": "Codex didn't start. Run `codex` in Terminal to see the error.",

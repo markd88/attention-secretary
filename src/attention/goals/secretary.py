@@ -1009,6 +1009,14 @@ class SecretaryCoordinator:
         self.terminals.get(execution["execution_id"]).queue.append((line, EXECUTOR_NOTE + "\n" + purpose))
 
     # ---- which CLI runs new task sessions ----------------------------------------------------------------------
+    def recheck_tools(self) -> dict:
+        from attention.agents import tool_health
+        user = getattr(self.adapter, "user_claude", None)
+        if user is not None:
+            user.refresh()
+        tool_health.forget()
+        return self.tools_available()
+
     def tools_available(self) -> dict:
         """Which of the user's CLIs can start a task session right now (from their Terminal's PATH): found, and
         `--version` answers — a broken install counts as unavailable, the same as a missing one."""

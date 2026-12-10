@@ -18,6 +18,7 @@ import shlex
 from pathlib import Path
 
 CODEX = "codex"
+SYSTEM_APPLICATIONS = Path("/Applications")
 # Terminal queries Codex waits on, and the answers a dark terminal like Attention's gives.
 TERMINAL_QUERIES = (
     (b"\x1b]10;?", b"\x1b]10;rgb:e8e8/e6e6/dfdf\x1b\\"),   # foreground colour
@@ -38,7 +39,9 @@ def find(environment: dict) -> Path | None:
     """The `codex` the user's Terminal would run, from the login shell's PATH."""
     home = Path(environment.get("HOME") or Path.home())
     directories = [Path(p) for p in environment.get("PATH", "").split(":") if p]
-    for directory in [*directories, home / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]:
+    bundled = Path("ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS")
+    for directory in [*directories, home / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
+                      home / "Applications" / bundled, SYSTEM_APPLICATIONS / bundled]:
         candidate = directory / CODEX
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
