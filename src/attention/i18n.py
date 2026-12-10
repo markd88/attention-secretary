@@ -91,7 +91,7 @@ EN = {
     "未知": "unknown",
     "你在首页标了推进了：": "You marked progress on: ",
     "你在首页撤销了标记：": "You undid your mark on: ",
-    "你在首页放回了今天：": "You put this back on today: ",
+    "你把这件事放回了今日列表：": "You added this back to Today: ",
     "你在首页标了做完了：": "You marked done on Today: ",
     "你移回了全部事项：": "You moved back to All items: ",
     "你标了做完了：": "You marked done: ",

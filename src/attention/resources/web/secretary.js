@@ -135,7 +135,7 @@
   function showPage(name) {
     if(!["today","terminal","work","done","settings","about"].includes(name)) name = "today";
     selectedPage = name;
-    renderDraftNotice();   // 去发出 → only away from the secretary's page
+    renderDraftNotice();   // 回到草稿 → only away from the secretary's page
     document.querySelectorAll(".page").forEach(el => el.hidden = el.id !== name);
     document.querySelectorAll("[data-page]").forEach(el => {
       if(el.dataset.page === name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");
@@ -1241,7 +1241,7 @@
     text.id = "draft-help"; text.setAttribute("role","tooltip"); tip.append(help,text);
     root.replaceChildren(node("span",t("秘书在等你发出那条消息"),"draft-notice-text"), tip);
     if(selectedPage !== "terminal") {   // on the secretary's page the words are right there
-      const go = node("button",t("去发出 →"),"draft-notice-go"); go.type = "button";
+      const go = node("button",t("回到草稿 →"),"draft-notice-go"); go.type = "button";
       go.addEventListener("click",() => { showPage("terminal"); openTerminal("secretary"); });
       root.append(go);
     }

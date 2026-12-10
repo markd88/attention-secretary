@@ -154,7 +154,7 @@ def _event_message(events, now, title_of=lambda execution_id: None, item_title=l
             elif action:
                 shown.append(action)
         elif event.kind == "user.feedback":
-            label = {"progress": "你在首页标了推进了：", "undo": "你在首页撤销了标记：", "right": "你在首页确认了：", "put_back": "你在首页放回了今天：" }.get(payload.get("verdict"), "你在首页标了今天不做：")
+            label = {"progress": "你在首页标了推进了：", "undo": "你在首页撤销了标记：", "right": "你在首页确认了：", "put_back": "你把这件事放回了今日列表：" }.get(payload.get("verdict"), "你在首页标了今天不做：")
             shown.append("👆 " + tr(label) + str(payload.get("text", ""))[:24])
         elif event.source == "timer":
             shown.append("⏰ " + tr("提醒：") + " ".join(str(payload.get("purpose", "")).split())[:30])

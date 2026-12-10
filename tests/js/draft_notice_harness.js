@@ -1,5 +1,5 @@
 // The notice about an unsent message to the secretary: up while it holds back the user's changes, on every page (with
-// 去发出 → away from the secretary), then "handing over" once the words are gone, until the changes are delivered.
+// 回到草稿 → away from the secretary), then "handing over" once the words are gone, until the changes are delivered.
 const fs=require('fs'),assert=require('assert');
 const source=fs.readFileSync(process.argv[2],'utf8');
 const start=source.indexOf('  var draftNoticeActive = false');
@@ -13,10 +13,10 @@ const tabs=draft=>[{key:'secretary',user_draft_pending:draft},{key:'exec-1',user
 const words=()=>JSON.stringify(root.children.map(c=>[c.textContent,...(c.children||[]).map(x=>x.textContent)]));
 env.office.pending_inputs=0; render(tabs(true)); assert.equal(root.hidden,true,'unsent words, nothing held back: quiet');
 env.office.pending_inputs=2; render(tabs(true)); assert.equal(root.hidden,false);
-assert(words().includes('秘书在等你发出那条消息') && words().includes('秘书优先听你说话') && words().includes('去发出 →'));
-root.children.find(c=>c.textContent==='去发出 →').onclick(); assert.equal(went,'terminal');
+assert(words().includes('秘书在等你发出那条消息') && words().includes('秘书优先听你说话') && words().includes('回到草稿 →'));
+root.children.find(c=>c.textContent==='回到草稿 →').onclick(); assert.equal(went,'terminal');
 env.page='terminal'; render(); assert.equal(root.hidden,false,'stays on the secretary page');
-assert(words().includes('秘书在等你发出那条消息') && !words().includes('去发出 →'),'no link where the words already are');
+assert(words().includes('秘书在等你发出那条消息') && !words().includes('回到草稿 →'),'no link where the words already are');
 render(tabs(false)); assert.equal(root.hidden,false,'deleted or sent: still on until the changes are delivered');
 assert(words().includes('正在把你刚才的改动交给秘书'));
 env.office.pending_inputs=0; render(tabs(false)); assert.equal(root.hidden,true,'delivered: gone');
