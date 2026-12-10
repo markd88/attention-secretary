@@ -27,6 +27,28 @@ def test_screen_line_is_short_and_the_note_carries_the_details():
     assert "不是用户本人发言" in note and "结账页做完了" in note and "例行检查完，没有需要你处理的" in note
 
 
+def test_the_users_clicks_in_the_window_read_as_what_they_did():
+    """User feedback 2026-12-09: marking an item done on Today showed as 「💬 新消息：Explicit item update from toda」."""
+    now = datetime(2026, 12, 9, 10, 30, tzinfo=timezone.utc)
+    title = {"t1": "向 DSO 提交离职报告"}.get
+    said = lambda text: event("user", "user.message", {"text": text})
+    cases = [
+        ("Explicit item update from today's list: " + json.dumps({"item_id": "t1", "stage": "completed"}), "👆 你在首页标了做完了：向 DSO 提交离职报告"),
+        ("Explicit item restore: " + json.dumps({"item_id": "t1"}), "👆 你恢复了：向 DSO 提交离职报告"),
+        ("Explicit item update: " + json.dumps({"item_id": "t1", "fields": {"stage": "completed"}}), "👆 你标了做完了：向 DSO 提交离职报告"),
+        ("Explicit item update: " + json.dumps({"item_id": "t1", "fields": {"title": "x"}}), "👆 你改了：向 DSO 提交离职报告"),
+        ("今天先做报销", "💬 新消息：今天先做报销"),
+    ]
+    for text, shown in cases:
+        line, note = _event_message([said(text)], now, item_title=title)
+        assert line == shown, text
+        assert "Explicit" not in line
+    # Reopened from Today's list: the mark that did it (还没做, 做了一部分, 今天不做) has its own line.
+    line, _ = _event_message([said("Explicit item update from today's list: " + json.dumps({"item_id": "t1", "stage": "reopened"})),
+                              event("user", "user.feedback", {"verdict": "undo", "text": "向 DSO 提交离职报告"})], now, item_title=title)
+    assert line == "👆 你在首页撤销了标记：向 DSO 提交离职报告"
+
+
 def hook(script, payload):
     return subprocess.run([str(script)], input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True).stdout
 
@@ -144,3 +166,28 @@ def test_frozen_hook_uses_packaged_backend_not_system_python(tmp_path, monkeypat
     script = _hook_script(tmp_path / "stop-r1.jsonl")
     assert "attention-backend terminal-hook --hook-file" in script.read_text()
     assert "terminal_hook.py" not in script.read_text()
+
+
+def test_the_routine_check_waits_for_its_own_turn(case):
+    """User feedback 2026-12-09: a 做完了 from Today went out with the 30-minute check, whose "nothing to report"
+    reply swallowed it. What the user did goes first, on its own; the check follows in a later turn."""
+    import asyncio
+    from types import SimpleNamespace as NS
+    from attention.contracts import RuntimeSettings
+    from attention.daemon import build_host
+    host = build_host(case.paths, RuntimeSettings())
+    sent = []
+    async def inject(key, line, ids, note=None):
+        sent.append((line, ids))
+    host.terminals = NS(can_inject=lambda key: True, get=lambda key: NS(delivery_id=None), terminals={},
+                        deliveries=NS(prepare=lambda terminal, ids, inspection_cursor=None: "d1"), inject=inject)
+    try:
+        routine = event("timer", "timer.due", {"purpose": PERIODIC_PURPOSE})
+        routine.event_id = "routine"
+        done = event("user", "user.message", {"text": "Explicit item update from today's list: " + json.dumps({"item_id": "t1", "stage": "completed"})})
+        asyncio.run(host._deliver_to_terminal([routine, done]))
+        assert sent[-1][1] == [done.event_id] and "例行检查" not in sent[-1][0]
+        asyncio.run(host._deliver_to_terminal([routine]))
+        assert sent[-1][1] == ["routine"]
+    finally:
+        host.store.close()

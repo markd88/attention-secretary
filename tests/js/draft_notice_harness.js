@@ -11,7 +11,7 @@ const render=new Function('$','node','t','lang','env','showPage','openTerminal',
 const tabs=draft=>[{key:'secretary',user_draft_pending:draft},{key:'exec-1',user_draft_pending:true}];
 render(tabs(true)); assert.equal(root.hidden,false,'unsent words holding back changes: say so');
 const text=JSON.stringify(root.children.map(c=>[c.textContent,...(c.children||[]).map(x=>x.textContent)]));
-assert(text.includes('秘书那里有一条你没发出的消息') && text.includes('秘书优先听你说话') && text.includes('去发出 →'));
+assert(text.includes('秘书在等你发出那条消息') && text.includes('秘书优先听你说话') && text.includes('去发出 →'));
 root.children.find(c=>c.textContent==='去发出 →').onclick(); assert.equal(went,'terminal');
 render(tabs(false)); assert.equal(root.hidden,true,'nothing unsent');
 env.office.pending_inputs=0; render(tabs(true)); assert.equal(root.hidden,true,'unsent words but nothing waiting');

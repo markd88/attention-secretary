@@ -1213,9 +1213,9 @@
     go.addEventListener("click",() => { showPage("terminal"); openTerminal("secretary"); });
     const tip = node("span","","help-tip"), help = node("button","?","help-button"); help.type = "button";
     help.setAttribute("aria-label",t("说明")); help.setAttribute("aria-describedby","draft-help");
-    const text = node("span",t("秘书优先听你说话：你在秘书那里打了字还没发出时，它会先等你，不处理新的消息。发出或删掉那段字，它就会接着处理。"),"help-text help-wide");
+    const text = node("span",t("秘书优先听你说话：你打了字还没发出时，它先等你。发出或删掉，它就接着处理你刚才的改动。"),"help-text help-wide");
     text.id = "draft-help"; text.setAttribute("role","tooltip"); tip.append(help,text);
-    root.replaceChildren(node("span",t("秘书那里有一条你没发出的消息，发出后秘书才会处理你刚才的改动。")), tip, go);
+    root.replaceChildren(node("span",t("秘书在等你发出那条消息")), tip, go);
   }
   async function refreshTerminals() {
     try {

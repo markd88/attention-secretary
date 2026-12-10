@@ -223,8 +223,8 @@ window.ATTENTION_STRINGS = {
     "关于「{title}」：结果是": "About “{title}”: the result is ",
     "还没做": "Not yet",
     "去发出 →": "Go send it →",
-    "秘书那里有一条你没发出的消息，发出后秘书才会处理你刚才的改动。": "There's an unsent message to the secretary; it handles your latest changes once that's sent.",
-    "秘书优先听你说话：你在秘书那里打了字还没发出时，它会先等你，不处理新的消息。发出或删掉那段字，它就会接着处理。": "The secretary listens to you first: while something you typed to it is unsent, it waits for you and takes in nothing new. Send or delete it and it carries on.",
+    "秘书在等你发出那条消息": "The secretary is waiting for your unsent message",
+    "秘书优先听你说话：你打了字还没发出时，它先等你。发出或删掉，它就接着处理你刚才的改动。": "The secretary listens to you first: while you have something typed and unsent, it waits. Send or delete it and it handles your latest changes.",
     "关于「{title}」：今天做了": "About \"{title}\": today I did ",
     // today's list
     "标记这件事": "Mark this",

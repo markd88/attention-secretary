@@ -110,7 +110,30 @@ PERIODIC_NOTE = ("这是例行巡检：翻一遍待办，看有没有快到期�
                  "和需要拍板（request_decision）。没有需要马上告诉用户的话，最后只回一句「例行检查完，没有需要你处理的。」（界面是英文就回 Routine check done, nothing needs you.），不要写别的。")
 
 
-def _event_message(events, now, title_of=lambda execution_id: None) -> tuple[str, str]:
+def _window_action(text: str, item_title) -> str | None:
+    """The user's own clicks in the window arrive as "Explicit item …: {json}" messages; on screen they read as what
+    the user did ("你在首页标了做完了：<title>"). None for ones another line already shows, or that aren't these."""
+    import json
+    from attention.i18n import tr
+    kind, _, raw = text.partition(": ")
+    if not kind.startswith("Explicit item "):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    title = (item_title(data.get("item_id", "")) or "")[:24]
+    stage = data.get("stage") or (data.get("fields") or {}).get("stage")
+    if kind == "Explicit item update from today's list":
+        return "👆 " + tr("你在首页标了做完了：") + title if stage == "completed" else ""   # reopened: its mark says it
+    if kind == "Explicit item restore":
+        return "👆 " + tr("你恢复了：") + title
+    if kind == "Explicit item update":
+        return "👆 " + (tr("你标了做完了：") if stage == "completed" else tr("你改了：")) + title
+    return None
+
+
+def _event_message(events, now, title_of=lambda execution_id: None, item_title=lambda item_id: None) -> tuple[str, str]:
     """What the user sees on screen (one short line) and what the secretary gets as hidden context (the details)."""
     from attention.i18n import tr
     shown, periodic = [], False
@@ -125,7 +148,11 @@ def _event_message(events, now, title_of=lambda execution_id: None) -> tuple[str
             label = "历史回报" if payload.get("current") is False else REPORT_KIND.get(report.get("kind", ""), "有回报")
             shown.append(f"📬 {title[:24]}{tr(label)}")
         elif event.kind == "user.message":
-            shown.append("💬 " + tr("新消息：") + " ".join(str(payload.get("text", "")).split())[:30])
+            action = _window_action(str(payload.get("text", "")), item_title)
+            if action is None:
+                shown.append("💬 " + tr("新消息：") + " ".join(str(payload.get("text", "")).split())[:30])
+            elif action:
+                shown.append(action)
         elif event.kind == "user.feedback":
             label = {"progress": "你在首页标了推进了：", "undo": "你在首页撤销了标记：", "right": "你在首页确认了：", "put_back": "你在首页放回了今天：" }.get(payload.get("verdict"), "你在首页标了今天不做：")
             shown.append("👆 " + tr(label) + str(payload.get("text", ""))[:24])
@@ -1569,7 +1596,10 @@ class SecretaryCoordinator:
         from attention.agents.terminals import SECRETARY
         if not self.terminals.can_inject(SECRETARY):
             return {"started": [], "waiting": "secretary_busy"}
-        batch = actionable[:25]
+        # The routine check gets a turn of its own: batched with what the user just did, its "nothing to report" reply
+        # would swallow that (the user saw no sign of marking an item done).
+        own = [event for event in actionable if not self._is_periodic(event)]
+        batch = (own or actionable)[:25]
         ids = [event.event_id for event in batch]
         terminal = self.terminals.get(SECRETARY)
         facts=None
@@ -1584,7 +1614,12 @@ class SecretaryCoordinator:
                 return self.executions.get(execution_id)["handoff"].get("title")
             except (ValueError, KeyError, TypeError):
                 return None
-        line, note = _event_message(batch, self.clock.now().astimezone(), title_of)
+        def item_title(item_id):
+            try:
+                return self.ledger.item(item_id)["title"]
+            except (ValueError, KeyError, TypeError):
+                return None
+        line, note = _event_message(batch, self.clock.now().astimezone(), title_of, item_title)
         if any(self._is_periodic(event) for event in batch):
             from attention.today import TodayMarks
             new_day = TodayMarks(self.store, self.clock).announce_new_day()
