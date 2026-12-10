@@ -258,10 +258,12 @@
     handled.forEach(entry => root.append(row(entry)));
     // 今天不做 goes straight to the bottom, folded; 放回今天 puts it back on the list at once.
     if(skipped.length) {
-      const box = node("details","","today-skipped"); box.dataset.keep = "today-skipped"; box.append(node("summary",t("今天不做的 {n} 条",{n:skipped.length})));
+      const box = node("details","","today-skipped"); box.dataset.keep = "today-skipped"; box.append(node("summary",t("今天不做的 · {n}",{n:skipped.length})));
       skipped.forEach(entry => {
-        const line = node("div","","today-skipped-row"); line.append(node("span",itemOf(entry.item_id)?.title || entry.text));
-        const back = node("button",t("放回今天"),"link-button"); back.type = "button";
+        const title = itemOf(entry.item_id)?.title || entry.text;
+        const line = node("div","","today-skipped-row"), name = node("span",title,"today-skipped-title"); name.title = title;
+        line.append(name);
+        const back = node("button",t("放回今天"),"today-put-back"); back.type = "button";
         back.addEventListener("click",async () => { try { await markToday(entry,"back"); } catch(error) { announce(error.message); } });
         line.append(back); box.append(line);
       });

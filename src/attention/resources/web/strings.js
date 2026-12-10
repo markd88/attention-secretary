@@ -232,7 +232,7 @@ window.ATTENTION_STRINGS = {
     "推进了": "In progress",
     "撤销": "Undo",
     "进展：{text}": "Progress: {text}",
-    "今天不做的 {n} 条": "{n} skipped for today",
+    "今天不做的 · {n}": "Skipped today · {n}",
     "放回今天": "Put back",
     "秘书正在准备…": "Your secretary is getting ready…",
     "留意": "",
