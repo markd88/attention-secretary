@@ -421,7 +421,8 @@
         const card = node("div","","decision decision-result");
         card.append(node("h3",decision.title));
         if(decision.next_action) { const text = node("p"); text.append(inlineMarkdown(decision.next_action)); card.append(text); }
-        card.append(button(t("去看看"),() => openItem(decision.item_id)));
+        const open = button(t("查看事项"),() => openItem(decision.item_id));
+        open.className = "decision-action"; card.append(open);
         root.append(card); return;
       }
       const card = node("form","","decision"), proposal = decision.proposal || {};
@@ -444,15 +445,22 @@
         card.append(actions);
       } else if(proposal.kind === "goal_activation") {
         const details = document.createElement("details"); details.dataset.keep = "details:" + decision.decision_id; details.append(node("summary",t("查看具体内容")),node("pre",JSON.stringify(proposal,null,2))); card.append(details);
-        card.append(button(t("确认这项操作"),() => send({approved:true}),true),button(t("暂不执行"),() => send({approved:false}),true));
+        const actions = node("div","","decision-actions");
+        actions.append(button(t("确认这项操作"),() => send({approved:true}),true),button(t("暂不执行"),() => send({approved:false}),true));
+        card.append(actions);
       } else if(proposal.reason === "terminal_delivery_uncertain") {
         card.append(node("p",t("消息可能已执行，请先核对当前状态；继续不会撤回已有改动。")));
-        card.append(button(t("核对后继续"),()=>send({approved:true}),true),button(t("不再重发"),()=>send({approved:false}),true));
+        const actions = node("div","","decision-actions");
+        actions.append(button(t("核对后继续"),()=>send({approved:true}),true),button(t("不再重发"),()=>send({approved:false}),true));
+        card.append(actions);
       } else {
         const input = document.createElement("textarea"); input.rows = 2; input.required = true; input.setAttribute("aria-label",t("你的决定"));
         input.dataset.keep = "answer:" + decision.decision_id;
-        const submit = node("button",t("告诉秘书")); submit.type = "submit"; submit.dataset.write = "";
-        card.append(input,submit);
+        const reply = node("details","","decision-reply"); reply.dataset.keep = "reply:" + decision.decision_id;
+        input.placeholder = t("写下你的回复…");
+        const submit = node("button",t("发送回复"),"decision-send"); submit.type = "submit"; submit.dataset.write = "";
+        reply.append(node("summary",t("回复秘书"),"decision-action"),input,submit);
+        card.append(reply);
         card.addEventListener("submit",async event => {
           event.preventDefault(); if(!fresh || !input.value.trim()) return;
           submit.disabled = true;

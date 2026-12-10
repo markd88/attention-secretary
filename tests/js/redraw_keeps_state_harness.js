@@ -3,10 +3,10 @@ const fs=require('fs'),assert=require('assert');
 const source=fs.readFileSync(process.argv[2],'utf8');
 const piece=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to));
 const snippet=piece('  // Sections redraw when their data changes','  async function api(')+piece('  const DONE_GROUPS','  function doneRow(');
-const document={activeElement:null};
+const document={activeElement:null,createElement:tag=>node(tag)};
 function node(tag,text,cls){
   const el={tag,tagName:tag.toUpperCase(),textContent:text,className:cls,children:[],dataset:{},open:false,
-    append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},
+    setAttribute(){},addEventListener(){},append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},
     focus(){document.activeElement=this},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b},
     querySelectorAll(){const found=[];const walk=e=>e.children.forEach(c=>{if(c.dataset&&c.dataset.keep)found.push(c);walk(c);});walk(this);return found;}};
   if(tag==='textarea'){el.value='';el.selectionStart=0;el.selectionEnd=0;}
@@ -33,12 +33,20 @@ assert.notStrictEqual(earlier(),first);
 assert.equal(earlier().open,true,'a redraw keeps 更早 open');
 assert.equal(earlier().children[1].children[0].open,true,"a redraw keeps the row's ⋯ menu open");
 
-// Any section: typed text and the cursor survive a redraw.
-const answer=data=>api.renderOnce('answers',data,root=>{const box=node('textarea');box.dataset.keep='answer:d1';root.append(box);});
-answer({n:1});
-const box=elements.answers.children[0]; box.value='选 B，因为'; box.focus(); box.setSelectionRange(3,3);
-answer({n:2});
-const again=elements.answers.children[0];
+// The decision composer starts folded. Opening it and typing survive a dashboard refresh.
+const renderDecisions=new Function('node','t','button','office','document','fresh',
+  piece('  function renderDecisions','  const CLOSED')+';return renderDecisions;')(node,x=>x,title=>node('button',title),{},document,true);
+const answer=n=>api.renderOnce('answers',n,root=>renderDecisions(root,[{decision_id:'d1',question:'Which option?'}]));
+const composer=()=>elements.answers.children[0].children.find(child=>child.tag==='details');
+answer(1);
+assert.ok(composer(),'free-text decisions have an expandable reply');
+assert.equal(composer().open,false);
+composer().open=true;
+const box=composer().children.find(child=>child.tag==='textarea');
+box.value='选 B，因为'; box.focus(); box.setSelectionRange(3,3);
+answer(2);
+assert.equal(composer().open,true);
+const again=composer().children.find(child=>child.tag==='textarea');
 assert.notStrictEqual(again,box);
 assert.equal(again.value,'选 B，因为'); assert.strictEqual(document.activeElement,again); assert.equal(again.selectionStart,3);
 console.log('redraws keep what the user opened, typed and where the cursor was');
