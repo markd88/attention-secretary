@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import signal
 import struct
@@ -860,14 +861,14 @@ class TerminalManager:
             except OSError:
                 pass
             try:
-                terminal.process.wait(timeout=3)
+                self._wait_reading(terminal, 3)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(terminal.process.pid, signal.SIGKILL)
                 except OSError:
                     pass
                 try:
-                    terminal.process.wait(timeout=10)
+                    self._wait_reading(terminal, 10)
                 except subprocess.TimeoutExpired:
                     import errno
                     try:os.getpgid(terminal.process.pid)
@@ -877,6 +878,23 @@ class TerminalManager:
                         # ESRCH confirms absence; do not pretend a live process stopped.
                     else:raise PermissionError("Owned terminal process did not stop; retain ownership for retry") from None
             self._finish(terminal)
+
+    def _wait_reading(self, terminal, timeout):
+        """Wait for a terminal's process to exit while reading what it still writes.
+
+        A session leader that exits with output nobody has read stays in the kernel's exit until that output is
+        read; not even SIGKILL moves it on (macOS refuses the signal while it is exiting). Waiting without reading
+        would take the full timeout every time."""
+        deadline = time.monotonic() + timeout
+        while terminal.process.poll() is None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(terminal.process.args, timeout)
+            self._drain(terminal)
+            try:
+                select.select([terminal.master], [], [], min(left, 0.05))
+            except (OSError, ValueError):
+                time.sleep(min(left, 0.05))
 
     def forget(self, key):
         self._settle_closing(key)

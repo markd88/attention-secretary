@@ -275,3 +275,31 @@ def test_mcp_servers_by_command_or_url_reach_codex(tmp_path):
     settings = [argv[i + 1] for i, part in enumerate(argv) if part == "-c"]
     assert any(v.startswith('mcp_servers.notes={url="https://mcp.example/notes",http_headers={X-Team="a"}') for v in settings)
     assert not any(v.startswith("mcp_servers.broken=") for v in settings)
+
+
+def test_closing_a_session_with_unread_output_is_quick(office, tmp_path, monkeypatch):
+    """A session leader that exits with output nobody has read yet stays in the kernel's exit until that output is
+    read: not even SIGKILL moves it. Closing has to keep reading the terminal while it waits."""
+    host, clock = office
+    fake = tmp_path / "codex"
+    fake.write_text("#!" + sys.executable + " -I\n" + FAKE_CODEX)
+    fake.chmod(0o700)
+    monkeypatch.setattr(codex, "find", lambda env: fake)
+    monkeypatch.setattr(type(host), "tools_available", lambda self: {"claude": True, "codex": True})
+    monkeypatch.setattr(type(host), "_codex_hooks_ready", lambda self: True)
+    host.set_task_tool(USER, "codex")
+    tick(host)
+    assert wait_for(lambda: "READY" in screen(host), host)
+    from attention.runtime.inbox import Inbox
+    item = host.ledger.create_item({"title": "Research"}, USER, [Inbox(host.store).receive_user_message("research this", USER)])
+    ident = dispatch(host, item["id"], "Compare winners")
+    terminal = host.terminals.get(ident)
+    assert wait_for(lambda: terminal.idle and "READY" in screen(host, ident), host)
+    host.terminals.write(USER, ident, b"one more thing\r")     # its answer is written but nothing polls before the close
+    time.sleep(1)
+    started = time.monotonic()
+    host.terminals.close_now(ident)
+    took = time.monotonic() - started
+    assert terminal.process is None and terminal.exit_code is not None   # the exit is confirmed, not assumed
+    assert "did: one more thing" in terminal.buffer.decode("utf-8", "replace")   # what it said last is kept
+    assert took < 2.5, took

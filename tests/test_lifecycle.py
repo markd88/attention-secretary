@@ -58,6 +58,7 @@ def test_unstopped_terminal_retains_process_and_does_not_fake_finish(case,monkey
     host.terminals.terminals['synthetic']=terminal
     monkeypatch.setattr('attention.agents.terminals.os.killpg',lambda *args:None)
     monkeypatch.setattr('attention.agents.terminals.os.getpgid',lambda pid:pid)
+    monkeypatch.setattr(host.terminals,'_wait_reading',lambda t,timeout:t.process.wait(timeout))  # the synthetic process never exits
     monkeypatch.setattr(host.terminals,'_finish',lambda *args:pytest.fail('Unstopped process falsely finished'))
     try:
         with pytest.raises(PermissionError):host.terminals.close_now()
