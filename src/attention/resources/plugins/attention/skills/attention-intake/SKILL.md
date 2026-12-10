@@ -67,7 +67,8 @@ a line, apply it; show the draft again only when the change is substantial.
 - Then answer in one line: 记好了。 Don't repeat the draft.
 - If the user also said yes to **先做第一步** ("可以，先做吧", "都行，查一下"), right after create_item call
   create_execution for the new item with `requested_by` = that same message, and answer 记好了，已经派人先做第一步。
-  A plain "可以 / 记吧" only records the item: don't start anything and don't ask again.
+  A plain "可以 / 记吧" records the item and leaves the offer open: call offer_first_step for the new item, start
+  nothing now and don't ask again. "不用" for the first step: decline_first_step.
 
 ## When to skip steps
 

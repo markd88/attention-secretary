@@ -359,7 +359,7 @@ def test_dispatch_opens_a_new_tab_with_the_handoff_and_its_turn_end_wakes_the_se
     context = RunContext(goal_id="__office__", run_id=secretary.run_id, actor_id="main", role="main",
                          grant_id="__office__", fence=1)
     result = asyncio.run(host.dispatcher.call(context, "create_execution", {
-        "item_id": item["id"], "objective": "Compare winners", "expected_outcome": "A sourced brief"}))
+        "item_id": item["id"], "objective": "Compare winners", "expected_outcome": "A sourced brief", "requested_by": ref}))
     assert result["status"] == "ok", result
     execution_id = result["result"]["execution"]["execution_id"]
     assert host.terminals.get(execution_id) is not None

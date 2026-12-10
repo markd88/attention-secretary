@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from attention.agents.terminals import SECRETARY
 from attention.runtime.inbox import Inbox
 from test_secretary_terminal import (FAKE_CLAUDE, USER, office, ready_item, screen, secretary_context, tick,  # noqa: F401
                                      wait_for)
@@ -19,7 +20,18 @@ def call(host, name, **arguments):
         return {"status": "error", "reason": str(error)}
 
 
-def research(host, item_id, **extra):
+def offered_long_ago(host, item_id, hours=25):
+    from datetime import timedelta
+    from attention.goals.initiative import OFFER_PREFIX
+    from attention.runtime.store import encode
+    with host.store.transaction() as connection:
+        connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                           (OFFER_PREFIX + item_id, encode({"at": (host.clock.now() - timedelta(hours=hours)).isoformat()})))
+
+
+def research(host, item_id, offered=True, **extra):
+    if offered and "requested_by" not in extra and host.initiatives.offered_at(item_id) is None:
+        offered_long_ago(host, item_id)   # the user left the offer unanswered for a day
     return call(host, "create_execution", item_id=item_id, objective="Look into CPT", expected_outcome="A research brief", **extra)
 
 
@@ -205,7 +217,8 @@ def test_the_secretary_offers_a_first_step_instead_of_starting_it_silently():
     assert "Offering to do the first step" in dispatch
     for kind in ("research", "list", "draft", "去推进"):
         assert kind in dispatch, kind
-    assert "never start it on your own" in dispatch and "requested_by" in dispatch
+    assert "without asking first" in dispatch and "offer_first_step" in dispatch and "24 hours" in dispatch
+    assert "research only" in dispatch and "decline_first_step" in dispatch
     assert "**先做第一步**" in intake and "requested_by" in intake
     assert "you may start it right away" not in intake
     assert "Offering to do the first step" in rules and "and start it;" not in rules
@@ -259,3 +272,57 @@ def test_executor_starts_are_logged_with_who_asked(office):
     assert any(e["event"] == "execution_request" and e["asked"] == "initiative" and e["item"] == item["id"] for e in events)
     assert any(e["event"] == "execution_start" and e["item"] == item["id"] for e in events)
     assert item["title"] not in log.read_text()
+
+
+def test_own_research_needs_an_offer_left_unanswered_for_a_day(office):
+    """Decided 2026-12-10: offer first; start on your own only after 24 hours without an answer, research only."""
+    host, clock = office
+    item = ready_item(host)
+    refused = research(host, item["id"], offered=False)
+    assert refused["status"] != "ok" and "offer_first_step" in str(refused)
+    assert call(host, "offer_first_step", item_id=item["id"])["status"] == "ok"
+    first = host.initiatives.offered_at(item["id"])
+    assert "24 hours" in str(research(host, item["id"], offered=False))
+    from datetime import timedelta
+    clock.offset += timedelta(hours=23)
+    call(host, "offer_first_step", item_id=item["id"])                # offering again keeps the first time
+    assert host.initiatives.offered_at(item["id"]) == first
+    assert host.initiatives.due_offers() == []
+    clock.offset += timedelta(hours=1, minutes=1)
+    assert host.initiatives.due_offers() == [item["id"]]
+    assert research(host, item["id"], offered=False)["status"] == "ok"
+    assert host.initiatives.due_offers() == []                        # it has a session now
+
+
+def test_the_users_no_to_an_offer_stops_it_for_good(office):
+    host, clock = office
+    item = ready_item(host)
+    call(host, "offer_first_step", item_id=item["id"])
+    assert call(host, "decline_first_step", item_id=item["id"], said_by="made-up")["status"] != "ok"
+    no = said(host, "不用查")
+    assert call(host, "decline_first_step", item_id=item["id"], said_by=no)["status"] == "ok"
+    offered_long_ago(host, item["id"])
+    assert host.initiatives.due_offers() == []
+    assert research(host, item["id"])["status"] != "ok"
+    assert research(host, item["id"], requested_by=said(host, "还是查一下吧"))["status"] == "ok"
+
+
+def test_a_routine_check_names_offers_left_unanswered_for_a_day(office):
+    from attention.contracts import ActorContext, RuntimeEvent
+    from attention.goals.secretary import PERIODIC_PURPOSE
+    host, clock = office
+    tick(host)
+    assert wait_for(lambda: "READY" in screen(host), host)
+    terminal = host.terminals.get(SECRETARY)
+    terminal.idle = terminal.prompted = True
+    terminal.last_user_input = 0
+    item = ready_item(host)
+    offered_long_ago(host, item["id"])
+    event = RuntimeEvent(event_id="check-offers", source="timer", source_key="check-offers", kind="timer.due",
+                         goal_id="__office__", payload={"purpose": PERIODIC_PURPOSE}, created_at=clock.now())
+    host.store.ingest(event, ActorContext(kind="host", actor_id="scheduler"))
+    notes = []
+    async def capture(key, line, ids, note): notes.append(note)
+    host.terminals.inject = capture
+    asyncio.run(host._deliver_to_terminal([event]))
+    assert "超过 24 小时" in notes[0] and item["id"] in notes[0] and "不带 requested_by" in notes[0]

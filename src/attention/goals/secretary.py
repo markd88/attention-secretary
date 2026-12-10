@@ -33,7 +33,7 @@ SECRETARY_ACTIONS = {
     "list_items", "get_item", "create_item", "update_item", "request_delete_item", "create_line",
     "search_knowledge", "save_knowledge", "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
     "create_execution", "continue_execution", "close_execution", "link_session", "get_execution", "list_executions",
-    "move_task_to_tool",
+    "move_task_to_tool", "offer_first_step", "decline_first_step",
     "publish_home",
     "read_input",
     "read_execution_artifact",
@@ -531,6 +531,7 @@ class SecretaryCoordinator:
             "get_execution": self._get_execution, "list_executions": self._list_executions,
             "close_execution": self._close_execution, "link_session": self._link_session,
             "move_task_to_tool": self._move_task_to_tool,
+            "offer_first_step": self._offer_first_step, "decline_first_step": self._decline_first_step,
             "report_progress": self._report_progress,
             "publish_home": self._publish_home, "request_decision": self._item_decision,
             "read_input": self._read_input,
@@ -1301,6 +1302,23 @@ class SecretaryCoordinator:
         self.terminals.request_close(execution_id)
         return {"closing": True, "session_id": execution["locator"].get("session_id")}
 
+    def _offer_first_step(self, context, item_id: str):
+        """Record that you offered the user to do this item's first step (call it right after asking). If they say
+        yes, create_execution with requested_by. If they don't answer within 24 hours (talking about other things
+        counts as no answer), you may start research on your own: create_execution without requested_by, research
+        only. Offering again keeps the first time."""
+        result = self.initiatives.offer(item_id)
+        events_of(self).record("offer", item=item_id)
+        return result
+
+    def _decline_first_step(self, context, item_id: str, said_by: str):
+        """The user said they don't want the first step you offered ("不用", "先别做"). said_by: the ID of their message.
+        Nothing starts on its own for this item afterwards; only their own request does."""
+        self.ledger._require_user_word([said_by], "decline this")
+        self.initiatives.claim(item_id, "declined")
+        events_of(self).record("offer_declined", item=item_id)
+        return {"declined": True}
+
     def _link_session(self, context, item_id: str, session_id: str):
         """After the user confirms the todo you prepared from their own Claude session, attach that session to it.
         The Host checks the session exists locally; the user can then reopen it from the todo."""
@@ -1653,6 +1671,12 @@ class SecretaryCoordinator:
                 return None
         line, note = _event_message(batch, self.clock.now().astimezone(), title_of, item_title)
         if any(self._is_periodic(event) for event in batch):
+            due = self.initiatives.due_offers()
+            if due:
+                note += ("\n这些事项你提议先做第一步已经超过 24 小时，用户没回：" + "、".join(
+                    f"{item_title(item_id) or item_id}（{item_id}）" for item_id in due[:5])
+                         + "。现在可以自己开始调研（create_execution 不带 requested_by，只调研），并在检查结果里用一句话告诉用户，"
+                         "说明不要的话说一声就停。")
             from attention.today import TodayMarks
             new_day = TodayMarks(self.store, self.clock).announce_new_day()
             if new_day:

@@ -11,6 +11,7 @@ item is theirs: the secretary takes no further initiative on it unless the user 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
 from attention.contracts import ActorContext, RuntimeEvent
 from attention.runtime.store import encode
@@ -24,6 +25,8 @@ KINDS = {
     },
 }
 CLAIM_PREFIX = "initiative_claim:"
+OFFER_PREFIX = "initiative_offer:"
+OFFER_WAIT = timedelta(hours=24)   # decided 2026-12-10: offer first; start on your own only after a day with no answer
 HOST = ActorContext(kind="host", actor_id="initiative")
 
 PRE_RESEARCH_NOTE = (
@@ -51,6 +54,37 @@ class Initiatives:
             row = connection.execute("SELECT value_json FROM settings WHERE key=?", (CLAIM_PREFIX + item_id,)).fetchone()
         return json.loads(row[0]).get("how") if row else None
 
+    # ---- offering first -------------------------------------------------------------------------------------
+    def offer(self, item_id: str) -> dict:
+        """The secretary offered to do this item's first step. Offering again keeps the first time."""
+        self.host.ledger.item(item_id)
+        at = self.offered_at(item_id)
+        if at is None:
+            at = self.host.clock.now()
+            with self.host.store.transaction() as connection:
+                connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?) ON CONFLICT(key) DO NOTHING",
+                                   (OFFER_PREFIX + item_id, encode({"at": at.isoformat()})))
+        return {"offered_at": at.isoformat(), "may_start_at": (at + OFFER_WAIT).isoformat()}
+
+    def offered_at(self, item_id: str):
+        with self.host.store.transaction() as connection:
+            row = connection.execute("SELECT value_json FROM settings WHERE key=?", (OFFER_PREFIX + item_id,)).fetchone()
+        return datetime.fromisoformat(json.loads(row[0])["at"]) if row else None
+
+    def due_offers(self) -> list[str]:
+        """Items offered a day or more ago, never answered, that still qualify for research on your own."""
+        with self.host.store.transaction() as connection:
+            keys = [row[0] for row in connection.execute("SELECT key FROM settings WHERE key LIKE ?", (OFFER_PREFIX + "%",))]
+        due = []
+        for key in keys:
+            item_id = key[len(OFFER_PREFIX):]
+            try:
+                self.check(item_id)
+            except (PermissionError, ValueError, KeyError):
+                continue
+            due.append(item_id)
+        return due
+
     # ---- boundaries ------------------------------------------------------------------------------------------
     def check(self, item_id: str, kind: str = PRE_RESEARCH, ignore: str | None = None) -> None:
         """Refuse with a reason the secretary can act on; `ignore` is a queued execution being re-checked."""
@@ -65,6 +99,13 @@ class Initiatives:
         if item.get("project_dir") and not boundary["project_folder"]:
             raise PermissionError("This item has a project folder; you never start work in the user's project on your "
                                   "own initiative." + ask)
+        offered = self.offered_at(item_id)
+        if ignore is None and offered is None:
+            raise PermissionError("Offer the first step to the user first (offer_first_step) and wait for their answer; "
+                                  "you may start on your own only if they haven't answered in 24 hours." + ask)
+        if ignore is None and self.host.clock.now() - offered < OFFER_WAIT:
+            raise PermissionError("You offered this less than 24 hours ago; wait for the user's answer (until "
+                                  + (offered + OFFER_WAIT).isoformat() + ")." + ask)
         session = self.host._task_session(item_id, include_stopped=True)
         if (session is not None and session["execution_id"] != ignore) or any(
                 execution["execution_id"] != ignore for execution in self.queue() if execution["item_id"] == item_id):

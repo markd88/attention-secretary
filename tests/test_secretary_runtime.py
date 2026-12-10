@@ -48,7 +48,7 @@ class SecretaryModel:
                 elif self.mode == "delegate":
                     result = await self.host.dispatcher.call(context, "create_execution", {
                         "item_id": self.item["id"], "objective": "Explore the landscape",
-                        "expected_outcome": "A sourced outline",
+                        "expected_outcome": "A sourced outline", "requested_by": source,
                     })
                     assert result["status"] == "ok", result
             saved = await self.host.dispatcher.call(context, "save_checkpoint", {
