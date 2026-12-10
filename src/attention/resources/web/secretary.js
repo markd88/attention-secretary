@@ -43,7 +43,21 @@
   const offlineReasons = localized({unconfigured:"未配置模型",disabled:"模型未启用",network:"网络不可用",model:"模型不可用"});
   const node = (tag, value, cls) => { const el = document.createElement(tag); if(value !== undefined) el.textContent = String(value); if(cls) el.className = cls; return el; };
   const empty = (root, value) => root.append(node("p", value, "empty"));
-  const announce = value => { $("notice").textContent = value || ""; $("notice").hidden = !value; };
+  // One notice at a time, in the top-right corner. What came of a click: "success" (green edge, gone after 4 s) or
+  // "error" (orange edge, gone after 8 s), both closable with ×. "state" (grey edge, no ×) describes how things are
+  // (work paused, the secretary offline) and stays until that changes; renderServiceNotice clears it.
+  let noticeTimer = null;
+  function announce(value, kind = "error") {
+    const root = $("notice"); clearTimeout(noticeTimer);
+    root.dataset.text = value || ""; root.hidden = !value; root.className = value ? "notice-" + kind : "";
+    if(!value) { root.replaceChildren(); return; }
+    const text = node("span", value, "notice-text");
+    if(kind === "state") { root.replaceChildren(text); return; }
+    const close = node("button", "×", "notice-close"); close.type = "button"; close.setAttribute("aria-label", t("关闭"));
+    close.addEventListener("click", () => announce(""));
+    root.replaceChildren(text, close);
+    noticeTimer = setTimeout(() => { if(root.dataset.text === value) announce(""); }, kind === "success" ? 4000 : 8000);
+  }
   const when = value => value ? new Date(value).toLocaleString(locale(),{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : t("尚未同步");
   const button = (title, action, write=false) => {
     const el = node("button",title); el.type = "button";
@@ -277,7 +291,7 @@
       const area = document.createElement("textarea"); area.value = text; area.setAttribute("readonly",""); area.style.position = "fixed"; area.style.opacity = "0";
       document.body.append(area); area.select(); document.execCommand("copy"); area.remove();
     }
-    announce(t("已复制")); setTimeout(() => { if($("notice").textContent === t("已复制")) announce(""); }, 1500);
+    announce(t("已复制"), "success");
   }
   function codeBlock(text) {
     const wrap = node("div", undefined, "md-code"), pre = document.createElement("pre");
@@ -803,7 +817,7 @@
     const key = JSON.stringify([lang, trouble.since, trouble.other_tool]);
     if(root.dataset.key === key) return;
     root.dataset.key = key; root.replaceChildren();
-    const text = node("span", t("{name}遇到问题，没法继续工作。", {name: office?.secretary_name || t("秘书")}));
+    const text = node("span", t("{name}遇到了点问题，需要你看一眼。", {name: office?.secretary_name || t("秘书")}));
     if(trouble.other_tool) text.append(document.createTextNode(" " + t("也可以在设置里换成 {tool}。", {tool: trouble.other_tool})));
     const look = node("button", t("去看看"), "primary"); look.type = "button";
     look.addEventListener("click", () => openTerminal("secretary"));
@@ -816,11 +830,13 @@
     renderTrouble();
     // Work paused (an explicit stop, or an update that paused it) says so; it isn't a model problem.
     const text = status.service.work_stopped ? t("工作已暂停。重新打开 Attention 就会继续。")
-      : status.service.model_state === "unconfigured" ? t("模型尚未配置，秘书离线，暂不接收消息。")
+      : status.service.model_state === "unconfigured" ? t("秘书还没连上 AI 工具，暂时收不到消息。")
       : status.service.model_state === "disabled" ? t("秘书还没开始工作。重新打开 Attention 试试。")
       : status.service.model_state === "error" ? t("秘书上一轮没做完，你发的消息和记录都还在。看看「需要你拍板」里有没有要处理的。") : "";
-    if(text) announce(text);
-    else if(serviceNotice && $("notice").textContent === serviceNotice) announce("");
+    // A click's own success or error keeps its few seconds; the state shows on the refresh after it's gone.
+    const clickNotice = !$("notice").hidden && $("notice").className !== "notice-state";
+    if(text && $("notice").dataset.text !== text && !clickNotice) announce(text, "state");
+    else if(serviceNotice && $("notice").dataset.text === serviceNotice) announce("");
     serviceNotice = text;
   }
   async function refresh() {
@@ -900,7 +916,7 @@
     return more;
   }
   // A short confirmation in the floating notice that clears itself (a newer notice replaces it).
-  function flashNotice(text) { announce(text); setTimeout(() => { if($("notice").textContent === text) announce(""); }, 4000); }
+  function flashNotice(text) { announce(text, "success"); }
   async function afterItemsChanged() {
     signatures.delete("item-list"); await refresh();
     if(selectedPage === "done") await loadDone();
@@ -1579,7 +1595,7 @@
   }
   $("stranded-move").addEventListener("click",async () => {
     const button = $("stranded-move"); button.disabled = true;
-    try { const result = await json("/v1/tools/move-stranded",{tool: button.dataset.tool}); announce(t("已改用，{n} 个任务会带着进展继续",{n: result.moved.length})); await refresh(); }
+    try { const result = await json("/v1/tools/move-stranded",{tool: button.dataset.tool}); announce(t("已改用，{n} 个任务会带着进展继续",{n: result.moved.length}), "success"); await refresh(); }
     catch(error) { announce(error.message); }
     finally { button.disabled = false; }
   });

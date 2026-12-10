@@ -157,3 +157,17 @@ def test_an_unsent_message_holding_back_the_secretary_is_pointed_out():
     web = (root / "src/attention/resources/web/secretary.js").read_text()
     prefill = web.split("async function prefillSecretary(text) {", 1)[1].split("\n  }", 1)[0]
     assert prefill.index("await secretaryReadyForTyping()") < prefill.index("inputs.append")   # after the Host's own message
+
+
+def test_notices_from_clicks_go_away_and_states_stay():
+    """User feedback 2026-12-09: 「这份结果打不开了」 never went away."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/notice_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "states stay" in result.stdout
