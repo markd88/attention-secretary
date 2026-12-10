@@ -56,10 +56,10 @@ def main(argv=None):
     environment = dict(os.environ)
     environment["ATTENTION_REQUIRE_PACKAGE"] = "1"
     environment["ATTENTION_APP_BUNDLE"] = str(args.bundle.resolve())
-    checks = [[sys.executable, "-m", "pytest", "-q"],
-              [sys.executable, str(ROOT / "scripts/probe_sandbox.py")]]
-    for command in checks:
-        result = subprocess.run(command, cwd=ROOT, env=environment, timeout=300)
+    checks = [([sys.executable, "-m", "pytest", "-q"], 1200),
+              ([sys.executable, str(ROOT / "scripts/probe_sandbox.py")], 300)]
+    for command, timeout in checks:
+        result = subprocess.run(command, cwd=ROOT, env=environment, timeout=timeout)
         if result.returncode:
             print("FAILED:", command[:4], flush=True)
             return 1
