@@ -98,6 +98,8 @@ class Terminal:
         self.exit_code = None
         self.turns = 0
         self.prompted = False  # has anyone (user or Host) submitted a message yet
+        self.failures = 0  # turns in a row that ended on a model-service error (reset by a normal end)
+        self.ended_early = False  # the turn for the last submission already failed before its start was read
         self.inflight: list[str] = []  # event IDs typed in, finished only when the Stop hook confirms the turn
         self.injected: list[str] = []  # Host-typed texts (whitespace-normalized) not yet seen as a submitted prompt
         self.awaiting_trust = False  # Claude is asking whether to trust this folder: only the user answers that
@@ -471,10 +473,7 @@ class TerminalManager:
             # Codex has no "turn failed" hook: its errors appear as a ■ line, e.g. "■ unexpected status 401 …".
             error = CODEX_ERROR.search(chunk.decode("utf-8", "replace"))
             if error:
-                terminal.idle = True
-                terminal.retry_after = time.time() + self.failure_pause
-                if self.on_turn_failure:
-                    self.on_turn_failure(terminal, error.group(0))
+                self._turn_failed(terminal, error.group(0))
         if getattr(terminal, "tool", "claude") == "codex":
             from attention.agents.codex import TERMINAL_QUERIES
             for query, answer in TERMINAL_QUERIES:
@@ -575,7 +574,9 @@ class TerminalManager:
                 continue
             if payload.get("hook_event_name") == "UserPromptSubmit":
                 terminal.skip_late_stop = False
-                terminal.idle = False  # a turn really started
+                # A turn really started, unless its failure (Codex's ■ line, read from the screen) came in first.
+                terminal.idle = terminal.ended_early
+                terminal.ended_early = False
                 exact = " ".join(str(payload.get("prompt", "")).split()) in terminal.injected
                 receipt = (terminal.host_delivery_id is not None
                            and payload.get("attention_delivery_id") == terminal.host_delivery_id)
@@ -609,13 +610,11 @@ class TerminalManager:
             events_of(self.host).record("turn_end", key=terminal.key, failed=failed,
                                         secs=round(time.time() - started, 1) if started else None)
             terminal.turn_started = None
-            if failed:
-                terminal.retry_after = time.time() + self.failure_pause  # don't hammer a model service that just failed
-                if self.on_turn_failure:
-                    self.on_turn_failure(terminal, str(payload.get("error") or payload.get("message") or "") + " " + self._screen_tail(terminal))
             terminal.turns += 1
             terminal.last_activity = time.time()
-            if terminal.inflight:
+            if failed:
+                self._turn_failed(terminal, str(payload.get("error") or payload.get("message") or ""))
+            elif terminal.inflight:
                 if terminal.delivery_id:
                     if not self.deliveries.complete(terminal.delivery_id):
                         self.deliveries.recover({t.run_id for t in self.terminals.values() if t.alive() and t is not terminal})
@@ -626,8 +625,32 @@ class TerminalManager:
             if isinstance(payload.get("session_id"), str):
                 terminal.session_id = payload["session_id"]
                 self._record_session(terminal)
-            if self.on_turn_end and not failed:
-                self.on_turn_end(terminal, payload)
+            if not failed:
+                terminal.failures = 0
+                if self.on_turn_end:
+                    self.on_turn_end(terminal, payload)
+
+    def _turn_failed(self, terminal, error):
+        """A turn ended on a model-service error (Claude's StopFailure, Codex's ■ line): it didn't handle what it was
+        given. Host messages aren't crossed off: the secretary is asked about them again later (routine checks are
+        dropped). Each failure in a row waits longer before Host messages are typed in again."""
+        terminal.idle = True
+        terminal.ended_early = True   # its start may still be unread in the hook log
+        terminal.failures += 1
+        pause = min(FAILURE_PAUSE_CAP, self.failure_pause * 2 ** (terminal.failures - 1))
+        terminal.retry_after = time.time() + pause
+        if terminal.inflight:
+            if terminal.delivery_id:
+                self.deliveries.unfinished(terminal.delivery_id)
+            else:  # a claim without a delivery record: back to the queue
+                with self.host.store.transaction() as connection:
+                    for ident in terminal.inflight:
+                        connection.execute("UPDATE inbox_events SET state='pending',claimed_by=NULL "
+                                           "WHERE event_id=? AND claimed_by='terminal' AND state='claimed'", (ident,))
+            terminal.delivery_id, terminal.inflight = None, []
+        events_of(self.host).record("turn_failed", key=terminal.key, failures=terminal.failures, pause=round(pause))
+        if self.on_turn_failure:
+            self.on_turn_failure(terminal, error)
 
     def _record_session(self, terminal):
         with self.host.store.transaction() as connection:
@@ -768,6 +791,7 @@ class TerminalManager:
                         self.host.initiatives.user_typed(terminal.key)   # talking to the secretary's own research = taking it over
                 terminal.typed, terminal.user_draft_pending = "", False
         if b"\r" in data:
+            terminal.ended_early = False
             # Not "busy" yet: an Enter may submit nothing (empty line, a /command, a menu choice). Claude's
             # UserPromptSubmit hook marks the turn as started.
             terminal.prompted = True
@@ -859,6 +883,7 @@ class TerminalManager:
         await asyncio.sleep(0.5)
         terminal.awaiting_submit, terminal.submit_retries = True, 0
         terminal.submit_deadline = time.time() + self.submit_timeout
+        terminal.ended_early = False
         self._press_enter(terminal)
         terminal.idle = False
         if getattr(terminal, "tool", "claude") == "codex" and not terminal.codex_hooks:
@@ -979,6 +1004,7 @@ def _hook_config(hook_file: Path) -> list:
     return [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file))), "timeout": HOOK_TIMEOUT}]}]
 
 
+FAILURE_PAUSE_CAP = 600  # longest wait after failed turns in a row before Host messages are tried again
 TURN_END_GRACE = 90  # seconds of quiet after a final answer before Claude's record is trusted over a missing hook
 
 

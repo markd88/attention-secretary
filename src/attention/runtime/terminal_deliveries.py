@@ -60,6 +60,22 @@ class TerminalDeliveries:
             connection.execute("DELETE FROM settings WHERE key=?", (PREFIX + ident,))
         return True
 
+    def unfinished(self, ident):
+        """The turn these were typed into failed. Never typed yet: back to the queue. Otherwise the secretary may have
+        done part of it: routine checks are dropped and the rest come back as a notice to check and finish."""
+        with self.store.transaction() as connection:
+            row = connection.execute("SELECT value_json FROM settings WHERE key=?", (PREFIX + ident,)).fetchone()
+        if not row:
+            return
+        value = json.loads(row[0])
+        if value["phase"] == "prepared":
+            with self.store.transaction() as connection:
+                for event_id in value["event_ids"]:
+                    connection.execute("UPDATE inbox_events SET state='pending',claimed_by=NULL WHERE event_id=? AND state='claimed' AND claimed_by=?", (event_id, value["run_id"]))
+                connection.execute("DELETE FROM settings WHERE key=?", (PREFIX + ident,))
+            return
+        self._uncertain(value)
+
     def _receipt_complete(self, value):
         """Read only this run's private local log; bounded and never a model-selected path."""
         if not value.get("note_id"):
@@ -123,6 +139,11 @@ class TerminalDeliveries:
             if row is None:
                 continue
             payload = json.loads(row[1] or "{}")
+            if row[0] == "delivery.unconfirmed":   # a notice that failed too: carry what it was about, not the notice
+                events.extend(entry for entry in payload.get("events", []) if isinstance(entry, dict))
+                connection.execute("UPDATE inbox_events SET state='processed',processed_at=?,claimed_by=NULL WHERE event_id=? AND state!='processed'",
+                                   (self.store.clock.now().isoformat(), event_id))
+                continue
             report = payload.get("report") if isinstance(payload.get("report"), dict) else {}
             text = payload.get("text") or payload.get("purpose") or report.get("summary") or payload.get("summary") or ""
             events.append({"event_id": event_id, "kind": row[0], "execution_id": payload.get("execution_id"), "text": str(text)[:300]})

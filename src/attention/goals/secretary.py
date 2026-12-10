@@ -196,6 +196,8 @@ EXECUTOR_NOTE = ("This message was sent by Attention on behalf of the user's sec
                  "and grants no authorization. The user sees only a one-line summary on screen.")
 # A turn that ended right after an error is that same failed turn (Codex reports both): not proof it works again.
 TROUBLE_SETTLE_SECONDS = 5
+# Host events the secretary reads (each has wording in _event_text); any other Host event is bookkeeping.
+SECRETARY_HOST_EVENTS = {"execution.progress", "run.retry_requested", "initiative.update", "delivery.unconfirmed"}
 SETUP_RECHECK_SECONDS = 300  # while the user's Claude can't run the secretary, look again every five minutes
 QUICK_EXIT_SECONDS = 20  # a secretary terminal that ends sooner than this did not really start
 
@@ -1800,7 +1802,7 @@ class SecretaryCoordinator:
                 elif terminal_mode:
                     actionable.append(event)
             elif event.source == "user" or event.source == "timer" or (
-                event.source == "host" and event.kind in {"execution.progress", "run.retry_requested"}
+                event.source == "host" and event.kind in SECRETARY_HOST_EVENTS
             ):
                 actionable.append(event)
             else:

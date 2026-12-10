@@ -2,6 +2,7 @@
 import asyncio
 from datetime import timedelta
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -36,9 +37,12 @@ for line in sys.stdin:
             prompt = line.replace("\x1b[200~", "").replace("\x1b[201~", "").strip()
             subprocess.run(hook["command"], shell=True, input=json.dumps({"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": prompt}), text=True)
     print("echo: " + line.strip(), flush=True)
-    for group in settings.get("hooks", {}).get("Stop", []):
+    if "CODEXFAIL" in line:   # Codex reports a failed turn only on screen
+        print("■ unexpected status 503 Service Unavailable", flush=True); continue
+    ended = "StopFailure" if "FAILTURN" in line else "Stop"   # FAILTURN: the model service fails this turn
+    for group in settings.get("hooks", {}).get(ended, []):
         for hook in group["hooks"]:
-            subprocess.run(hook["command"], shell=True, input=json.dumps({"session_id": session, "hook_event_name": "Stop"}), text=True)
+            subprocess.run(hook["command"], shell=True, input=json.dumps({"session_id": session, "hook_event_name": ended, "error": "API Error: Connection error"}), text=True)
 '''
 
 
@@ -766,3 +770,107 @@ def test_a_stream_wakes_as_soon_as_the_terminal_writes(office):
         return time.monotonic()-started
     took=asyncio.run(go())
     assert took<1.0, took
+
+
+def ready_secretary(host):
+    tick(host)
+    assert wait_for(lambda: "READY" in screen(host), host)
+    terminal = host.terminals.get(SECRETARY)
+    terminal.idle, terminal.prompted, terminal.last_user_input = True, True, 0
+    return terminal
+
+
+def events_of_kind(host, kind):
+    with host.store.transaction() as connection:
+        return [(row[0], json.loads(row[1])) for row in connection.execute(
+            "SELECT state,payload_json FROM inbox_events WHERE kind=? ORDER BY rowid", (kind,))]
+
+
+def test_a_message_whose_turn_fails_is_handed_back_to_the_secretary_not_dropped(office):
+    """A turn that ends on a model-service error did not handle what it was given. The message isn't crossed off: the
+    secretary gets it again once the service works, told to check what it already did so nothing is done twice."""
+    host, clock = office
+    terminal = ready_secretary(host)
+    Inbox(host.store).receive_user_message("FAILTURN 明天提醒我交房租", USER)
+    tick(host)
+    assert wait_for(lambda: terminal.idle and terminal.delivery_id is None, host)
+    assert terminal.failures == 1 and not host.terminals.can_inject(SECRETARY)   # wait before trying again
+    notices = events_of_kind(host, "delivery.unconfirmed")
+    assert len(notices) == 1 and notices[0][0] == "pending"
+    assert "交房租" in notices[0][1]["events"][0]["text"]
+    terminal.retry_after = 0
+    tick(host)
+    assert wait_for(lambda: "核对上次没确认的消息" in screen(host), host)
+    assert wait_for(lambda: events_of_kind(host, "delivery.unconfirmed")[0][0] == "processed", host)
+    assert terminal.failures == 0   # a turn that ended normally
+
+
+def test_a_routine_check_whose_turn_fails_is_simply_dropped(office):
+    host, clock = office
+    terminal = ready_secretary(host)
+    from attention.goals.secretary import PERIODIC_PURPOSE
+    from attention.contracts import RuntimeEvent
+    host.store.ingest(RuntimeEvent(event_id="check-1", source="timer", source_key="check-1", kind="timer.due",
+                                   goal_id="__office__", payload={"purpose": PERIODIC_PURPOSE}, created_at=clock.now()),
+                      ActorContext(kind="host", actor_id="scheduler"))
+    original = host.terminals.inject
+    async def failing(key, text, ids=(), note=None):
+        await original(key, "FAILTURN " + text, ids, note=note)
+    host.terminals.inject = failing
+    tick(host)
+    assert wait_for(lambda: terminal.idle and terminal.delivery_id is None and terminal.failures == 1, host)
+    assert events_of_kind(host, "delivery.unconfirmed") == []
+    assert events_of_kind(host, "timer.due")[0][0] == "processed"
+
+
+def test_a_notice_whose_turn_fails_again_keeps_the_original_messages(office):
+    host, clock = office
+    terminal = ready_secretary(host)
+    Inbox(host.store).receive_user_message("FAILTURN 明天提醒我交房租", USER)
+    tick(host)
+    assert wait_for(lambda: terminal.delivery_id is None and terminal.failures == 1, host)
+    original = host.terminals.inject
+    async def failing(key, text, ids=(), note=None):
+        await original(key, "FAILTURN " + text, ids, note=note)
+    host.terminals.inject = failing
+    terminal.retry_after = 0
+    tick(host)
+    assert wait_for(lambda: terminal.delivery_id is None and terminal.failures == 2, host)
+    notices = events_of_kind(host, "delivery.unconfirmed")
+    assert [state for state, _ in notices] == ["processed", "pending"]
+    assert "交房租" in notices[1][1]["events"][0]["text"]
+    assert terminal.retry_after - time.time() > host.terminals.failure_pause * 1.5   # waits longer each time
+
+
+def test_a_codex_turn_that_fails_on_screen_hands_its_message_back_too(office):
+    host, clock = office
+    terminal = ready_secretary(host)
+    terminal.tool = "codex"
+    terminal.codex_hooks = True
+    Inbox(host.store).receive_user_message("CODEXFAIL 明天提醒我交房租", USER)
+    tick(host)
+    assert wait_for(lambda: terminal.idle and terminal.delivery_id is None and terminal.failures == 1, host)
+    notices = events_of_kind(host, "delivery.unconfirmed")
+    assert len(notices) == 1 and "交房租" in notices[0][1]["events"][0]["text"]
+
+
+def test_every_host_event_the_secretary_has_words_for_reaches_it(office):
+    """A Host event the secretary is meant to read was once dropped as bookkeeping: its notice never arrived."""
+    host, clock = office
+    from attention.contracts import RuntimeEvent
+    from attention.goals.secretary import SECRETARY_HOST_EVENTS
+    import attention.goals.secretary as secretary_module, inspect
+    worded = set(re.findall(r'event\.kind == "([a-z._]+)"', inspect.getsource(secretary_module._event_text)))
+    host_worded = worded - {"user.message", "user.feedback", "secretary.handoff"}
+    assert host_worded <= SECRETARY_HOST_EVENTS
+    delivered = []
+    async def capture(events):
+        delivered.extend(event.kind for event in events)
+        return {"started": []}
+    host._deliver_to_terminal = capture
+    for index, kind in enumerate(sorted(SECRETARY_HOST_EVENTS)):
+        host.store.ingest(RuntimeEvent(event_id=f"host-{index}", source="host", source_key=f"host-{index}", kind=kind,
+                                       goal_id="__office__", payload={"events": [], "item_id": "x", "title": "t", "what": "withdrawn"},
+                                       created_at=clock.now()), ActorContext(kind="host", actor_id="test"))
+    asyncio.run(host._advance(host.store.pending()))
+    assert set(delivered) == SECRETARY_HOST_EVENTS
