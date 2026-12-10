@@ -47,10 +47,11 @@ SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn
 _NOT_TYPED = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO.|\x1b")
 _PASTE = re.compile(rb"\x1b\[200~(.*?)\x1b\[201~", re.S)
 _HISTORY = re.compile(rb"\x1b\[[AB]|\x1bO[AB]")
-# Sent by the terminal itself, never typed: focus in/out, device attributes, cursor position, mode reports,
-# colour (OSC) replies, its version (DCS), window size reports.
+# Not typing: what the terminal sends by itself (focus in/out, device attributes, cursor position, mode reports,
+# colour (OSC) replies, its version (DCS), window size reports) and mouse reports (scrolling, clicking, moving).
 _TERMINAL_REPLIES = re.compile(rb"(?:\x1b\[[IO]|\x1b\[[?>][0-9;]*c|\x1b\[[0-9]+;[0-9]+R|\x1b\[\??[0-9]+;[0-9]+\$y"
-                               rb"|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[>!]\|[^\x1b]*\x1b\\|\x1b\[[0-9;]+t)+")
+                               rb"|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[>!]\|[^\x1b]*\x1b\\|\x1b\[[0-9;]+t"
+                               rb"|\x1b\[<[0-9]+;[0-9]+;[0-9]+[Mm])+")
 
 
 def _track_draft(terminal, data: bytes) -> None:
@@ -668,6 +669,36 @@ class TerminalManager:
         data = bytes(terminal.buffer[start - terminal.base:])
         return {"offset": terminal.base + len(terminal.buffer), "start": start, "data": data,
                 "truncated": after < terminal.base, "open": terminal.alive()}
+
+    async def wait_output(self, key, after, timeout):
+        """Return once the terminal has output past `after`, has closed, or `timeout` passes.
+
+        Wakes the moment the tool writes instead of checking on a timer: in a full-screen tool every wheel step
+        is a redraw the window waits for, so a polling delay is felt on each one. The Host loop may read the output
+        first; checking the buffer on each short wait covers that."""
+        terminal = self.terminals.get(key)
+        if terminal is None:
+            return
+        loop, deadline = asyncio.get_running_loop(), time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if terminal.base + len(terminal.buffer) > after or not terminal.alive():
+                return
+            readable = loop.create_future()
+            try:
+                loop.add_reader(terminal.master, lambda: readable.done() or readable.set_result(None))
+            except (OSError, ValueError, RuntimeError):
+                await asyncio.sleep(0.05)
+                continue
+            try:
+                await asyncio.wait_for(readable, min(0.25, max(0.0, deadline - time.monotonic())))
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                try:
+                    loop.remove_reader(terminal.master)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            self.poll()
 
     def write(self, actor, key, data: bytes):
         if actor.kind != "user":

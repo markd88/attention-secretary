@@ -1,7 +1,6 @@
 """Window access to the Host-owned terminals: list, stream output, type, resize, close. User capability only."""
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import time
@@ -53,7 +52,7 @@ def mount_terminal_api(app, host, auth):
                         yield ": ping\n\n"
                     if await request.is_disconnected():
                         return
-                    await asyncio.sleep(0.05)
+                    await terminals.wait_output(key, cursor, timeout=1.0)   # wakes as soon as the tool writes
 
         return StreamingResponse(frames(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 

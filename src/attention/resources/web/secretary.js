@@ -1189,6 +1189,12 @@
       resume(key) { const s=state(key); clearTimeout(s.timer); s.failed=null; s.pending=""; },
     };
   }
+  // Claude asks the terminal for every mouse move. Each one would be a request to the Host, and wheel scrolls (which
+  // Claude handles itself in its full-screen view) queued behind them. Bare moves (no button: code 35, plus Shift,
+  // Alt or Ctrl bits) are dropped; clicks, drags and the wheel still go through.
+  function withoutBareMouseMoves(data) {
+    return data.replace(/\x1b\[<(\d+);\d+;\d+M/g,(report,code) => (Number(code) & ~28) === 35 ? "" : report);
+  }
   const term = {key:null, xterm:null, fit:null, abort:null, tabs:[]};
   const closingTerminals = new Set();
   // While a terminal has nothing worth showing yet (no tab, or Claude still drawing its first screen), a calm
@@ -1328,7 +1334,7 @@
     xterm.onData(data => {
       if(closingTerminals.has(key)) return;
       // Colour reports are answered by the Host (a session may run with no window open); drop this window's copy.
-      data = data.replace(/\x1b\](?:10|11);rgb:[0-9a-fA-F\/]+(?:\x07|\x1b\\)/g,"");
+      data = withoutBareMouseMoves(data.replace(/\x1b\](?:10|11);rgb:[0-9a-fA-F\/]+(?:\x07|\x1b\\)/g,""));
       if(!data) return;
       if(!inputs.append(key,data)) renderInputProblem(key);
     });

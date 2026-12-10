@@ -738,3 +738,31 @@ def test_only_spaces_are_not_an_unsent_draft(office):
         host.terminals.write(USER,SECRETARY,spaces)
         assert not terminal.user_draft_pending and row()["user_typing"] is False, spaces
     host.terminals.write(USER,SECRETARY,b'\x15')   # clear the line again
+
+
+def test_scrolling_or_clicking_in_the_terminal_is_not_typing(office):
+    host,clock=office
+    host.terminals.typing_grace=5.0
+    tick(host)
+    assert wait_for(lambda:'READY' in screen(host) and host.terminals.can_inject(SECRETARY),host)
+    terminal=host.terminals.get(SECRETARY)
+    before=terminal.last_user_input
+    for report in (b'\x1b[<64;10;5M',b'\x1b[<65;10;5M\x1b[<65;10;5M',b'\x1b[<0;10;5M\x1b[<0;10;5m',b'\x1b[<35;3;3M'):
+        host.terminals.write(USER,SECRETARY,report)
+        assert host.terminals.can_inject(SECRETARY), report
+    assert terminal.last_user_input==before and not terminal.user_draft_pending
+
+
+def test_a_stream_wakes_as_soon_as_the_terminal_writes(office):
+    host,clock=office;tick(host)
+    assert wait_for(lambda:'READY' in screen(host) and host.terminals.can_inject(SECRETARY),host)
+    async def go():
+        cursor=host.terminals.read(SECRETARY,0)["offset"]
+        waiting=asyncio.create_task(host.terminals.wait_output(SECRETARY,cursor,timeout=5))
+        await asyncio.sleep(0.2)
+        started=time.monotonic()
+        host.terminals.write(USER,SECRETARY,b"ping\r")      # the fake echoes it
+        await waiting
+        return time.monotonic()-started
+    took=asyncio.run(go())
+    assert took<1.0, took
