@@ -287,10 +287,10 @@ class SecretaryCoordinator:
         # Awake time (see runtime/secretary_status.py) since the secretary's terminal went missing / something started
         # waiting for it without it starting: the badge says the user is needed once either lasts too long.
         self.secretary_missing_since = None
-        self.secretary_waiting_since = None
-        # The secretary's failed turns in a row, counted only once a network check right after shows the network works
-        # (a failure while it's down is the network's, not the secretary's).
-        self.secretary_failures, self._unconfirmed_failures = 0, 0
+        # A secretary turn failed and none has ended normally since: what it was given is still owed, even a routine
+        # check that isn't sent again (see runtime/secretary_status.py).
+        self.secretary_failed_unhandled = False
+        self.owed_secs = 0.0
         self.terminals.on_turn_end = self._terminal_turn_end
         self.terminals.on_turn_failure = self._terminal_turn_failure
         with self.store.transaction() as connection:
@@ -474,24 +474,28 @@ class SecretaryCoordinator:
         return state == "trusted"
 
     def _terminal_turn_failure(self, terminal, text):
-        """A secretary turn failed: check the network at once, then count it (see confirm_failures)."""
         from attention.agents.terminals import SECRETARY
         if terminal.key == SECRETARY:
-            self._unconfirmed_failures += 1
-            self.availability.next_probe = None
+            self.secretary_failed_unhandled = True
 
-    def confirm_failures(self, network_ok: bool):
-        """Called after each network check: failures since the last one count only if the network works."""
-        if network_ok:
-            self.secretary_failures += self._unconfirmed_failures
-        self._unconfirmed_failures = 0
+    def secretary_owes(self) -> bool:
+        """Is something for the secretary not yet handled: waiting to go in, or given to a turn that failed."""
+        if self.secretary_failed_unhandled:
+            return True
+        tool = self._secretary_tool()
+        for event in self.store.pending():
+            if event.source in {"user", "timer"} or (event.source == "host" and event.kind in SECRETARY_HOST_EVENTS):
+                return True
+            if event.source == "host" and event.kind == "secretary.handoff" and event.payload.get("tool") == tool:
+                return True
+        return False
 
     def _terminal_turn_end(self, terminal, payload):
         """An executor tab finished a turn: tell the secretary, with the executor's own last words."""
         from attention.agents.terminals import SECRETARY
         if terminal.key == SECRETARY:
             self._quick_exits = 0
-            self.secretary_failures, self._unconfirmed_failures = 0, 0
+            self.secretary_failed_unhandled = False
             self.availability.record_reachable()   # it just answered: the network and model are fine
         if terminal.role == "user":
             # A session the user took over for a task: it has no reporting tools, so its turns are reported here.
@@ -1650,14 +1654,7 @@ class SecretaryCoordinator:
     async def _deliver_to_terminal(self, actionable):
         from attention.agents.terminals import SECRETARY
         if not self.terminals.can_inject(SECRETARY):
-            from attention.runtime.secretary_status import STUCK_HOLDS, awake
-            terminal = self.terminals.get(SECRETARY)
-            if terminal is None or getattr(terminal, "hold_reason", None) not in STUCK_HOLDS:
-                self.secretary_waiting_since = None   # the user's draft, mid-turn, a retry wait: not the secretary stuck
-            elif self.secretary_waiting_since is None:
-                self.secretary_waiting_since = awake(self)
             return {"started": [], "waiting": "secretary_busy"}
-        self.secretary_waiting_since = None
         # The routine check gets a turn of its own: batched with what the user just did, its "nothing to report" reply
         # would swallow that (the user saw no sign of marking an item done).
         own = [event for event in actionable if not self._is_periodic(event)]
@@ -1829,7 +1826,6 @@ class SecretaryCoordinator:
             self.store.claim(ignored, "secretary-observer")
             self.store.finish_events(ignored, "secretary-observer")
         if not actionable:
-            self.secretary_waiting_since = None
             return {"started": []}
         if terminal_mode:
             return await self._deliver_to_terminal(actionable)

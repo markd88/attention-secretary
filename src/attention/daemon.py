@@ -133,8 +133,6 @@ async def step(host, app):
         env = await asyncio.to_thread(host.adapter.connection_env) if hasattr(host.adapter, "connection_env") else None
         await asyncio.to_thread(availability.check_network, profile, env)
         online = availability.can_work()
-        if hasattr(host, "confirm_failures"):
-            host.confirm_failures(availability.network_ok)
     if availability is not None:
         shown = availability.state(profile is not None, enabled)
         if shown["reason"] != getattr(host, "_shown_offline", None):   # what the window's badge says, when it changes
@@ -147,10 +145,9 @@ async def step(host, app):
         await host.tick()
         track(host, enabled)
         return
-    # Not handing the secretary anything now (no network, no tool): nothing is missing or waiting on its account.
-    host.secretary_missing_since = host.secretary_waiting_since = None
-    if hasattr(host, "confirm_failures"):
-        host.confirm_failures(False)
+    # Not starting the secretary now (no network, no tool): its terminal isn't missing. Work waiting for it still is
+    # owed (secretary_status.account), so a long outage with messages waiting does show.
+    host.secretary_missing_since = None
     track(host, enabled)
     from attention.agents.connections import drain_local_reports
     drain_local_reports(host)
