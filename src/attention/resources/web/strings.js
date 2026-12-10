@@ -45,7 +45,7 @@ window.ATTENTION_STRINGS = {
     "回复秘书": "Reply to secretary",
     "发送回复": "Send reply",
     "写下你的回复…": "Write your reply…",
-    "查看事项": "View task",
+    "请查看结果，决定下一步。": "Review the result and decide what to do next.",
     // all items
     "不用记住谁在做、做到哪": "No need to remember who's doing what",
     "搜索工作事项": "Search items",

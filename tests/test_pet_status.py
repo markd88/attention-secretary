@@ -85,9 +85,18 @@ def test_status_counts_results_waiting_and_items_accepted(case):
     with host.store.transaction() as connection:
         connection.execute("INSERT INTO secretary_decisions(decision_id,item_id,action) VALUES (?,?,?)", (decision,ready["id"],"clarification"))
     assert service(client,headers)["waiting_on_you"] == after["waiting_on_you"]  # same item counts once
+    rows = client.get("/v1/status", headers=headers).json()["actionable"]["waiting_items"]
+    assert rows == [{"item_id": ready["id"], "title": "看调研结论", "description": "Need a decision too"}]
     host.decisions.resolve(decision,{"approved":False},user,client.get("/v1/status",headers=headers).json()["decisions"][0]["payload_hash"])
 
+    def waiting_items():
+        return client.get("/v1/status", headers=headers).json()["actionable"]["waiting_items"]
+
+    assert waiting_items()[0]["description"] == ready["next_action"]
+    ready = host.ledger.update_item(ready["id"], {"stage": "in_progress"}, ready["revision"], user, [ref])
+    assert waiting_items() == []
     host.ledger.update_item(ready["id"], {"stage": "completed"}, ready["revision"], user, [ref])
+    assert not client.get("/v1/status", headers=headers).json()["actionable"]["waiting_items"]
     done = service(client, headers)
     assert done["waiting_on_you"] == before["waiting_on_you"]
     assert done["completed_count"] == before["completed_count"] + 1

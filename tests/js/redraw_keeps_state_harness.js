@@ -35,7 +35,7 @@ assert.equal(earlier().children[1].children[0].open,true,"a redraw keeps the row
 
 // The decision composer starts folded. Opening it and typing survive a dashboard refresh.
 const renderDecisions=new Function('node','t','button','office','document','fresh',
-  piece('  function renderDecisions','  const CLOSED')+';return renderDecisions;')(node,x=>x,title=>node('button',title),{},document,true);
+  piece('  function renderDecisionForms','  const CLOSED')+';return renderDecisionForms;')(node,x=>x,title=>node('button',title),{},document,true);
 const answer=n=>api.renderOnce('answers',n,root=>renderDecisions(root,[{decision_id:'d1',question:'Which option?'}]));
 const composer=()=>elements.answers.children[0].children.find(child=>child.tag==='details');
 answer(1);
@@ -50,3 +50,19 @@ const again=composer().children.find(child=>child.tag==='textarea');
 assert.notStrictEqual(again,box);
 assert.equal(again.value,'选 B，因为'); assert.strictEqual(document.activeElement,again); assert.equal(again.selectionStart,3);
 console.log('redraws keep what the user opened, typed and where the cursor was');
+
+// Today shows one navigation control per task. Opening it does not dismiss the row.
+let opened;
+const renderWaiting=new Function('node','t','empty','button','openItem','inlineMarkdown',
+  piece('  function renderWaitingItems','  function renderDecisionForms')+';return renderWaitingItems;')(
+    node,x=>x,(root,text)=>root.append(node('p',text)),(title,click)=>Object.assign(node('button',title),{click}),
+    id=>{opened=id},text=>({textContent:text}));
+const home=node('div');
+renderWaiting(home,[{item_id:'i1',title:'Task',description:'Pick a date'}]);
+const [heading,description]=home.children[0].children;
+assert.equal(home.children[0].children.length,2);
+assert.equal(description.textContent,'Pick a date');
+assert.equal(heading.children[0].textContent,'Task');
+heading.children[0].click();
+assert.equal(opened,'i1');
+assert.equal(home.children.length,1);

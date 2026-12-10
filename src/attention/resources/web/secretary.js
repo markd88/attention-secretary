@@ -413,32 +413,31 @@
     $("artifact-content").replaceChildren(renderMarkdown(text));
     if(!$("artifact-dialog").open) $("artifact-dialog").showModal();
   }
-  function renderDecisions(root, values) {
-    if(!values.length) empty(root,t("目前没有需要你拍板的事项。秘书会继续处理其他工作。"));
+  function renderWaitingItems(root, items) {
+    if(!items.length) empty(root,t("目前没有需要你拍板的事项。秘书会继续处理其他工作。"));
+    for(const item of items) {
+      const row = node("div","","decision"), heading = node("h3");
+      const title = button(item.title,() => openItem(item.item_id));
+      title.className = "waiting-title";
+      heading.append(title);
+      // Reports sometimes link to a document. The task detail keeps those links actionable.
+      const description = inlineMarkdown(item.description || t("请查看结果，决定下一步。")).textContent;
+      row.append(heading,node("p",description));
+      root.append(row);
+    }
+  }
+  function renderDecisionForms(root, values) {
     values.forEach(decision => {
-      if(decision.result) {
-        // A result ready for the user: the title, the secretary's one-line conclusion, and a way in.
-        const card = node("div","","decision decision-result");
-        card.append(node("h3",decision.title));
-        if(decision.next_action) { const text = node("p"); text.append(inlineMarkdown(decision.next_action)); card.append(text); }
-        const open = button(t("查看事项"),() => openItem(decision.item_id));
-        open.className = "decision-action"; card.append(open);
-        root.append(card); return;
-      }
       const card = node("form","","decision"), proposal = decision.proposal || {};
       // The secretary can't delete: it asks, and only this card's 彻底删除 deletes.
       const deleting = proposal.kind === "delete_item";
       if(deleting) { card.classList.add("decision-delete"); card.append(node("span",t("秘书请你确认"),"decision-ask")); }
-      // Which task this is about, when it is about one; a click opens it.
-      const known = Array.isArray(office?.items) ? office.items : (office?.items?.items || []);
-      const task = !deleting && decision.item_id && known.find(item => item.id === decision.item_id);
-      if(task) { const link = button(task.title,() => openItem(task.id)); link.classList.add("decision-task"); card.append(link); }
       card.append(node("h3",deleting ? t("彻底删除「{title}」？",{title: proposal.title}) : decision.question));
       if(proposal.recommendation) card.append(node("p",proposal.recommendation));
       const send = async answer => { await json(`/v1/decisions/${encodeURIComponent(decision.decision_id)}/resolve`,{answer,payload_hash:decision.payload_hash}); await refresh(); };
       if(deleting) {
         card.append(node("p",t("删除后找不回来。项目文件夹里的文件会保留。")));
-        const remove = button(t("彻底删除"),async () => { await send({approved:true}); await afterItemsChanged(); },true);
+        const remove = button(t("彻底删除"),async () => { await send({approved:true}); if($("detail-dialog").open) $("detail-dialog").close(); await afterItemsChanged(); },true);
         remove.classList.add("danger-solid");
         const actions = node("div","","decision-actions");
         actions.append(button(t("保留"),() => send({approved:false}),true),remove);
@@ -807,12 +806,12 @@
     $("home-updated").textContent = office.home_updated_at ? t("更新于 {time}",{time: when(office.home_updated_at)}) : t("尚未发布");
     renderToday();
     const actions=status.actionable || office.actionable;
-    const decisions=actions ? status.decisions.filter(d=>actions.decisions.some(a=>a.decision_id===d.decision_id)) : status.decisions;
-    // Items whose result waits for the user (等你) belong here too, after the questions; one card per item.
-    const asked=new Set(decisions.map(d=>d.item_id).filter(Boolean));
-    const results=(actions?.results || []).filter(r=>!asked.has(r.item_id)).map(r=>({...r,result:true}));
-    $("decision-count").textContent = decisions.length + results.length;
-    renderOnce("decisions",[...decisions,...results],renderDecisions);
+    const waiting = actions?.waiting_items || [];
+    $("decision-count").textContent = waiting.length;
+    renderOnce("decisions",waiting,renderWaitingItems);
+    renderOnce("office-decisions",status.decisions.filter(d=>!d.item_id),renderDecisionForms);
+    const detail = $("detail-decisions");
+    if(detail && $("detail-dialog").open) renderOnce("detail-decisions",status.decisions.filter(d=>d.item_id === detail.dataset.item),renderDecisionForms);
     promptRequestedDeletes(status.decisions).catch(error => announce(error.message));
     syncItemPage(office.open_items);
     renderTaskTool();
@@ -1153,6 +1152,12 @@
       inputs.append("secretary","\x1b[200~"+t("关于「{title}」：",{title: item.title})+"\x1b[201~");
     }));
     if(actions.childNodes.length) root.append(actions);
+    if(open) {
+      const questions = node("div");
+      questions.id = "detail-decisions"; questions.dataset.item = ident; root.append(questions);
+      signatures.delete("detail-decisions");
+      renderOnce("detail-decisions",(status?.decisions || []).filter(d=>d.item_id === ident),renderDecisionForms);
+    }
     const workspace = data.execution_entry?.workspace;
     if(open || item.project_dir || workspace) renderTaskWorkspace(root,item,workspace,open);
     if(!$("detail-dialog").open) $("detail-dialog").showModal();
