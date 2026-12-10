@@ -327,7 +327,9 @@ async def serve(paths, settings, profile=None, *, host=None, enable_model=False)
             host.store.close()
 
     app.router.lifespan_context = lifespan
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, lifespan="on"))
+    # The window keeps terminal streams open; without a limit, stopping would wait for them forever (⌘Q or an update
+    # stopping the service while the secretary's page is open).
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, lifespan="on", timeout_graceful_shutdown=3))
     async def watch_shutdown():
         await shutdown.wait()
         server.should_exit = True

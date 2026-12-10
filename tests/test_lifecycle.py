@@ -138,3 +138,13 @@ def test_a_stop_the_user_made_stays_stopped(case, situation):
         assert stopped(host)
     finally:
         host.store.close()
+
+
+def test_stopping_does_not_wait_on_the_windows_open_streams():
+    """2026-12-09: with the secretary's page open, its terminal stream (up to 25 s, then reopened) kept the service
+    from exiting within stop --wait's 20 s. The service gives open requests a few seconds, then exits."""
+    from pathlib import Path
+    daemon = (Path(__file__).resolve().parents[1] / "src/attention/daemon.py").read_text()
+    config = daemon.split("server = uvicorn.Server(uvicorn.Config(", 1)[1].split("\n", 1)[0]
+    limit = int(config.split("timeout_graceful_shutdown=", 1)[1].split(")", 1)[0])
+    assert 0 < limit < 20
