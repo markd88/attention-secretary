@@ -96,6 +96,7 @@ EN = {
     "你移回了全部事项：": "You moved back to All items: ",
     "你标了做完了：": "You marked done: ",
     "你改了：": "You changed: ",
+    "正在接手你的事项…": "Catching up on your work…",
     "你在首页确认了：": "You confirmed: ",
     "核对上次没确认的消息": "Checking earlier messages that weren't confirmed",
     "执行者": "Executor",

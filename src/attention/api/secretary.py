@@ -131,6 +131,8 @@ def mount_secretary_api(app, host, auth):
             )]
             named = connection.execute("SELECT value_json FROM settings WHERE key='secretary_name'").fetchone()
         profile = getattr(host.adapter, "profile", None)
+        from attention.agents.terminals import SECRETARY
+        secretary_terminal = host.terminals.get(SECRETARY) if getattr(host, "terminals", None) else None
         from attention.api.actionable import actionable
         return {
             "actionable": actionable(host),
@@ -138,6 +140,7 @@ def mount_secretary_api(app, host, auth):
             "home": json.loads(row["body_json"]) if row else {"today": [], "conclusions": []},
             "today_marks": TodayMarks(host.store, host.clock).current(),
             "tools": host.tools_available(), "task_tool": host.task_tool(), "stranded": host.stranded_tasks(),
+            "secretary_draft_pending": bool(secretary_terminal and secretary_terminal.user_draft_pending),
             "secretary_busy": host.secretary_busy() if hasattr(host, "secretary_busy") else False,
             "home_updated_at": row["updated_at"] if row else None,
             "items": items_with_entries(host.ledger.list_items(limit=200)),

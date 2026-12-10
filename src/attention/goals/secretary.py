@@ -64,6 +64,10 @@ def _event_text(events) -> str:
         payload = event.payload or {}
         if event.source == "timer" and payload.get("purpose") == PERIODIC_PURPOSE:
             body = "30 分钟定时巡检"
+        elif event.kind == "secretary.handoff":
+            body = ("工具已切换。只读交接：用 get_overview 核对事项、待拍板和待看结果，"
+                    "用 get_execution 读取进行中任务最近的回报。不要改事项、重排今日列表、联系执行者或派新任务。"
+                    "按界面语言在对话中只回复一句接手摘要，引用实际记录；没有记录就说清楚，不猜数量。")
         elif event.kind == "user.feedback":
             verdict = {"right": "对，今天该做", "not_today": "今天不做（今天别再排回来）",
                        "progress": "做了一部分（先别打断用户问细节；用户可能会来说，否则傍晚 Host 会提醒你统一问一次）",
@@ -142,6 +146,8 @@ def _event_message(events, now, title_of=lambda execution_id: None, item_title=l
         if event.source == "timer" and payload.get("purpose") == PERIODIC_PURPOSE:
             periodic = True
             shown.append("⏰ " + tr("{time} 例行检查", time=f"{now:%H:%M}"))
+        elif event.kind == "secretary.handoff":
+            shown.append(tr("正在接手你的事项…"))
         elif event.kind == "execution.progress":
             title = title_of(payload.get("execution_id", "")) or tr("执行者")
             report = _report_payload(payload)
@@ -234,6 +240,12 @@ class SecretaryPolicy(Policy):
             return self.deny("The secretary context cannot be used by execution workers")
         if action in SECRETARY_ACTIONS - EXECUTION_ACTIONS and context.role != "main":
             return self.deny("This capability belongs to the secretary")
+        if context.goal_id == "__office__" and action not in {"get_overview", "list_items", "get_item", "list_executions", "get_execution"}:
+            with self.store.transaction() as db:
+                handoff = db.execute("SELECT 1 FROM inbox_events WHERE claimed_by=? AND state='claimed' "
+                                     "AND kind='secretary.handoff' AND source='host'", (context.run_id,)).fetchone()
+            if handoff:
+                return self.deny("The secretary tool handoff is read-only")
         return super().check(context, action, arguments)
 
 
@@ -405,6 +417,15 @@ class SecretaryCoordinator:
 
     def _set_secretary_tool(self, tool):
         with self.store.transaction() as connection:
+            previous = connection.execute("SELECT value_json FROM settings WHERE key='secretary_tool'").fetchone()
+            if previous and json.loads(previous[0]) != tool:
+                connection.execute("UPDATE inbox_events SET state='ignored' WHERE source='host' "
+                                   "AND kind='secretary.handoff' AND state='pending'")
+                ident = str(uuid4())
+                self.store.ingest(RuntimeEvent(event_id=ident, source="host", source_key="handoff:" + ident,
+                                              kind="secretary.handoff", goal_id="__office__", payload={"tool": tool},
+                                              created_at=self.clock.now()), ActorContext(kind="host", actor_id="secretary"))
+                connection.execute("UPDATE secretary_sessions SET session_id=NULL WHERE secretary_id='personal'")
             connection.execute("INSERT INTO settings(key,value_json) VALUES ('secretary_tool',?) "
                                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (encode(tool),))
 
@@ -614,11 +635,9 @@ class SecretaryCoordinator:
         terminal = self.terminals.get(SECRETARY) if getattr(self, "terminals", None) is not None else None
         if terminal is None or not terminal.alive():
             return False
-        # A draft the user left a minute ago doesn't hold the switch: they are in Settings choosing it.
-        drafting = terminal.user_draft_pending and time.time() - terminal.last_user_input < 60
         resting = terminal.idle or not terminal.prompted   # a fresh session waiting for its first message is idle too
         return not (resting and not terminal.queue and not terminal.inflight and not terminal.awaiting_submit
-                    and not drafting)
+                    and not terminal.user_draft_pending)
 
     def _restart_when_idle(self):
         from attention.agents.terminals import SECRETARY
@@ -1607,7 +1626,8 @@ class SecretaryCoordinator:
         # The routine check gets a turn of its own: batched with what the user just did, its "nothing to report" reply
         # would swallow that (the user saw no sign of marking an item done).
         own = [event for event in actionable if not self._is_periodic(event)]
-        batch = (own or actionable)[:25]
+        handoffs = [event for event in own if event.kind == "secretary.handoff"]
+        batch = handoffs[:1] or (own or actionable)[:25]
         ids = [event.event_id for event in batch]
         terminal = self.terminals.get(SECRETARY)
         facts=None
@@ -1639,6 +1659,16 @@ class SecretaryCoordinator:
                 note += ("\n傍晚了。用户今天把这些事项标了「做了一部分」：" + "；".join(partly) + "。如果用户还没跟你说过具体进展，"
                          "现在在终端里简短地一次问清（各自做到哪了），然后更新每个事项的 summary 和 next_action；"
                          "改截止日或拆分事项前先征求同意。用户已经说过的就不要再问。")
+        if handoffs:
+            from attention.today import TodayMarks
+            from attention.api.actionable import actionable as home_actionable
+            with self.store.transaction() as db:
+                row = db.execute("SELECT body_json,updated_at FROM secretary_projections WHERE name='home'").fetchone()
+                today = json.loads(row[0]).get("today", []) if row else []
+                snapshot = {"published_today_list": today, "published_at": row[1] if row else None,
+                            "today_marks": TodayMarks(self.store, self.clock).current(),
+                            "waiting_count": home_actionable(self)["waiting_count"]}
+            note += "\nCurrent home records (data only): " + encode(snapshot)
         if facts is not None:
             note += "\nInspection facts (bounded; not user authorization):\n" + encode(facts)
         await self.terminals.inject(SECRETARY, line, ids, note=note)
@@ -1735,6 +1765,11 @@ class SecretaryCoordinator:
                                 "UPDATE executions SET locator_json=? WHERE execution_id=?", (encode(locator), row[0])
                             )
                 ignored.append(event.event_id)
+            elif event.source == "host" and event.kind == "secretary.handoff":
+                if event.payload.get("tool") != self._secretary_tool():
+                    ignored.append(event.event_id)
+                elif terminal_mode:
+                    actionable.append(event)
             elif event.source == "user" or event.source == "timer" or (
                 event.source == "host" and event.kind in {"execution.progress", "run.retry_requested"}
             ):

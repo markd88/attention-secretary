@@ -37,7 +37,7 @@ PRINT_ONLY_OPTIONS = {"--output-format", "--max-turns"}
 CODEX_ERROR = re.compile(r"■\s*(?:unexpected status \d{3}|stream (?:error|disconnected)|error sending request|"
                          r"You've hit your usage limit|Quota exceeded|exceeded retry limit)[^\r\n]{0,240}", re.I)
 INTERRUPTED = re.compile(r"Interrupted·Whatshould|Conversationinterrupted", re.I)  # Claude Code / Codex after Esc, spaces removed
-TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Trustthisfolder\?|Hooksneedreview", re.I)
+TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Doyoutrustthecontentsofthis(?:directory|folder)|Trustthisfolder\?|Hooksneedreview", re.I)
 # The tool's own sign-in screen (it shows when the user isn't logged in): the user signs in right there.
 LOGIN_SCREEN = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod|Notloggedin·Run/login|Pleaserun/login", re.I)
 SIGNED_IN = re.compile(r"Loginsuccessful|AskCodextodoanything|\?forshortcuts", re.I)

@@ -104,3 +104,87 @@ def test_codex_discovery_uses_chatgpt_bundle_after_terminal_paths(tmp_path):
         path.parent.mkdir(parents=True)
         path.touch(mode=0o755)
         assert codex.find(env) == path
+
+
+@pytest.mark.parametrize("first,second", [("claude", "codex"), ("codex", "claude")])
+def test_secretary_handoff_only_on_tool_change(office, first, second):
+    host, _ = office
+    pending = lambda: [e for e in host.store.pending() if e.kind == "secretary.handoff"]
+    host._set_secretary_tool(first)
+    host._set_secretary_tool(first)
+    assert not pending()
+    host._set_secretary_tool(second)
+    host._set_secretary_tool(second)
+    assert [e.payload["tool"] for e in pending()] == [second]
+    host._set_secretary_tool(first)
+    assert [e.payload["tool"] for e in pending()] == [first]
+
+
+def test_handoff_waits_for_draft_then_gets_its_own_read_only_turn(office, monkeypatch):
+    import asyncio
+    from attention.runtime.inbox import Inbox
+    from test_secretary_terminal import secretary_context
+    host, _ = office
+    terminal = ready(host)
+    host._set_secretary_tool("codex")
+    host._set_secretary_tool("claude")
+    event = next(e for e in host.store.pending() if e.kind == "secretary.handoff")
+    user_message = Inbox(host.store).receive_user_message("new message", USER)
+    terminal.user_draft_pending = True
+    assert asyncio.run(host._advance(host.store.pending()))["waiting"] == "secretary_busy"
+    terminal.user_draft_pending = False
+    for flag in ("awaiting_trust", "awaiting_login"):
+        setattr(terminal, flag, True)
+        assert asyncio.run(host._advance(host.store.pending()))["waiting"] == "secretary_busy"
+        assert event.event_id in [e.event_id for e in host.store.pending()]
+        setattr(terminal, flag, False)
+    terminal.last_activity = time.time() - 5
+    delivered = []
+    async def capture(key, line, ids, note):
+        delivered.append((line, ids, note))
+    monkeypatch.setattr(host.terminals, "inject", capture)
+    assert asyncio.run(host._advance(host.store.pending()))["delivered"] == [event.event_id]
+    line, ids, note = delivered[0]
+    assert "接手" in line and "get_execution" in note and "waiting_count" in note
+    assert user_message in [e.event_id for e in host.store.pending()]
+    ctx = secretary_context(host)
+    assert host.policy.check(ctx, "get_overview", {}).verdict == "allow"
+    assert host.policy.check(ctx, "publish_home", {}).verdict == "deny"
+
+
+def test_switch_opens_new_terminal_and_delivers_handoff(office, tmp_path, monkeypatch):
+    from test_codex_sessions import FAKE_CODEX_HOOKS
+    host, _ = office
+    fake = tmp_path / "codex"
+    fake.write_text("#!" + sys.executable + " -I\n" + FAKE_CODEX_HOOKS)
+    fake.chmod(0o700)
+    monkeypatch.setattr(codex, "find", lambda env: fake)
+    monkeypatch.setattr(type(host), "tools_available", lambda self: {"claude": True, "codex": True})
+    monkeypatch.setattr(type(host), "_codex_hooks_ready", lambda self: True)
+    ready(host)
+    for tool in ("codex", "claude"):
+        previous = host.terminals.get(SECRETARY)
+        host.set_task_tool(USER, tool)
+        assert wait_for(lambda: not previous.alive(), host)
+        tick(host)
+        def handed_over():
+            tick(host)
+            terminal = host.terminals.get(SECRETARY)
+            return terminal and terminal.tool == tool and "正在接手你的事项" in screen(host) and not host.secretary_busy()
+        assert wait_for(handed_over, host)
+        with host.store.transaction() as db:
+            assert db.execute("SELECT count(*) FROM inbox_events WHERE kind='secretary.handoff' "
+                              "AND state='processed' AND json_extract(payload_json,'$.tool')=?", (tool,)).fetchone()[0] == 1
+
+
+def test_old_secretary_draft_still_blocks_switch(office, monkeypatch):
+    from attention.goals.secretary import SecretaryBusy
+    host, _ = office
+    terminal = ready(host)
+    host.terminals.write(USER, SECRETARY, b"keep my draft")
+    terminal.last_user_input -= 3600
+    monkeypatch.setattr(type(host), "tools_available", lambda self: {"claude": True, "codex": True})
+    with pytest.raises(SecretaryBusy):
+        host.set_task_tool(USER, "codex")
+    assert host.terminals.get(SECRETARY) is terminal
+    assert terminal.user_draft_pending and host.task_tool() == "claude"

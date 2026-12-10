@@ -1584,7 +1584,9 @@
     $("kit-codex-note").hidden = current !== "codex";
     const note = $("task-tool-status");
     note.hidden = !office?.secretary_busy;
-    note.textContent = note.hidden ? "" : t("秘书还在忙，为了不打断它手上的事，等它空闲了再换。");
+    note.textContent = note.hidden ? "" : office.secretary_draft_pending
+      ? t("秘书对话里有未发送的消息。发出或清空后就可以切换。")
+      : t("秘书还在忙，为了不打断它手上的事，等它空闲了再换。");
     if(!$("tool-popup").hidden) {
       $("tool-guide").hidden = !guideTool;
       $("tool-options").hidden = !!guideTool;

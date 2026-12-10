@@ -8,6 +8,7 @@ window.ATTENTION_STRINGS = {
     "安装指引 ↗": "Installation guide ↗",
     "重新检测": "Check again",
     "正在检测…": "Checking…",
+    "秘书对话里有未发送的消息。发出或清空后就可以切换。": "There’s an unsent message in the secretary’s chat. Send or clear it to switch tools.",
     "在这台 Mac 上设置": "Set up on this Mac",
     "设置 {tool}": "Set up {tool}",
     "未检测到 {tool}。如果刚装好，可以重新检测。": "{tool} wasn’t detected. If you just installed it, check again.",
