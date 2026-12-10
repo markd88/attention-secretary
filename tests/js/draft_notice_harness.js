@@ -9,7 +9,7 @@ function node(tag,text,cls){return {tag,textContent:text||'',className:cls,child
 const root=Object.assign(node('div'),{hidden:true}),env={page:'today',office:{pending_inputs:2}};let went=null;
 const render=new Function('$','node','t','lang','env','showPage','openTerminal',snippet+';return renderDraftNotice;')(
   ()=>root,node,x=>x,'zh',env,p=>{went=p;},()=>{});
-const tabs=draft=>[{key:'secretary',user_draft_pending:draft},{key:'exec-1',user_draft_pending:true}];
+const tabs=draft=>[{key:'secretary',user_draft_pending:draft,user_typing:draft},{key:'exec-1',user_draft_pending:true,user_typing:true}];
 const words=()=>JSON.stringify(root.children.map(c=>[c.textContent,...(c.children||[]).map(x=>x.textContent)]));
 env.office.pending_inputs=0; render(tabs(true)); assert.equal(root.hidden,true,'unsent words, nothing held back: quiet');
 env.office.pending_inputs=2; render(tabs(true)); assert.equal(root.hidden,false);
@@ -21,4 +21,7 @@ render(tabs(false)); assert.equal(root.hidden,false,'deleted or sent: still on u
 assert(words().includes('正在把你刚才的改动交给秘书'));
 env.office.pending_inputs=0; render(tabs(false)); assert.equal(root.hidden,true,'delivered: gone');
 env.office.pending_inputs=1; render(tabs(false)); assert.equal(root.hidden,true,'an ordinary delivery never shows it');
+// Just pressed Enter (the Host waits a moment for the turn to start) or a message already sent: nothing typed, no notice.
+env.office.pending_inputs=1; render([{key:'secretary',user_draft_pending:true,user_typing:false}]);
+assert.equal(root.hidden,true,'an empty input box is never "waiting for you to send"');
 console.log('draft notice: stays until the held-back changes reach the secretary');

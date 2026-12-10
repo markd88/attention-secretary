@@ -157,7 +157,7 @@ class TerminalManager:
         self.poll()
         # A freshly opened session waiting at its prompt is idle too, not "working".
         return [{"key": t.key, "title": t.title, "open": t.alive(), "idle": t.idle or not t.prompted, "session_id": t.session_id,
-                 "role": t.role, "run_id":t.run_id,"user_draft_pending":t.user_draft_pending,"awaiting_submit":t.awaiting_submit,
+                 "role": t.role, "run_id":t.run_id,"user_draft_pending":t.user_draft_pending,"user_typing":bool(getattr(t,"draft","").strip()),"awaiting_submit":t.awaiting_submit,
                  "queued": len(t.queue), "awaiting_trust": t.awaiting_trust, "awaiting_login": t.awaiting_login, "tool": t.tool} for t in self.terminals.values()]
 
     # ---- opening ----------------------------------------------------------------------------------
@@ -571,7 +571,8 @@ class TerminalManager:
                 receipt = (terminal.host_delivery_id is not None
                            and payload.get("attention_delivery_id") == terminal.host_delivery_id)
                 host_typed = exact or receipt
-                if not host_typed:terminal.user_draft_pending=False
+                if not host_typed:   # the user's own message started a turn: no draft, and no Enter left to wait for
+                    terminal.user_draft_pending, terminal.submitted_at = False, 0.0
                 if isinstance(payload.get("session_id"), str):
                     terminal.session_id = payload["session_id"]
                     self._record_session(terminal)

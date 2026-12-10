@@ -135,6 +135,30 @@ def test_unsent_user_draft_blocks_host_injection_even_after_typing_grace(office)
     assert wait_for(lambda:not terminal.user_draft_pending,host)
 
 
+def test_a_sent_message_is_not_an_unsent_draft_again_after_leaving_the_page(office):
+    # The user sends the secretary a message, the turn starts, then they switch to another page: the terminal gets a
+    # focus report. That is not typing, and the message already went out, so nothing is held back for a draft.
+    host,clock=office;tick(host)
+    assert wait_for(lambda:'READY' in screen(host),host)
+    terminal=host.terminals.get(SECRETARY)
+    host.terminals.write(USER,SECRETARY,b'update the dso item\r')
+    assert wait_for(lambda:not terminal.user_draft_pending,host)   # the turn started
+    host.terminals.write(USER,SECRETARY,b'\x1b[O')                 # focus left the terminal
+    assert not terminal.user_draft_pending
+    assert next(t for t in host.terminals.listing() if t["key"]==SECRETARY)["user_typing"] is False
+
+
+def test_the_window_hears_about_typed_words_not_the_wait_after_enter(office):
+    host,clock=office;tick(host)
+    assert wait_for(lambda:'READY' in screen(host),host)
+    row=lambda:next(t for t in host.terminals.listing() if t["key"]==SECRETARY)
+    host.terminals.write(USER,SECRETARY,b'half a thought')
+    assert row()["user_typing"] is True and row()["user_draft_pending"] is True
+    host.terminals.get(SECRETARY).draft="";host.terminals.get(SECRETARY).submitted_at=time.time()  # just pressed Enter
+    host.terminals.get(SECRETARY).user_draft_pending=True
+    assert row()["user_typing"] is False and row()["user_draft_pending"] is True   # Host still waits, window says nothing
+
+
 def test_trust_question_waits_for_the_user_and_is_not_a_message(office):
     host, clock = office
     tick(host)

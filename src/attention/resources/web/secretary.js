@@ -1243,7 +1243,7 @@
   function renderDraftNotice(tabs = draftNoticeTabs) {
     draftNoticeTabs = tabs || [];
     const secretary = draftNoticeTabs.find(tab => tab.key === "secretary");
-    const waiting = (office?.pending_inputs || 0) > 0, drafting = !!secretary?.user_draft_pending;
+    const waiting = (office?.pending_inputs || 0) > 0, drafting = !!secretary?.user_typing;   // words in the box, not the moment after Enter
     if(drafting && waiting) draftNoticeActive = true;
     if(!waiting) draftNoticeActive = false;
     const state = !draftNoticeActive ? "" : drafting ? "draft" : "handing";
