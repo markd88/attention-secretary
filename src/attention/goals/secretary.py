@@ -288,7 +288,11 @@ class SecretaryCoordinator:
         # waiting for it without it starting: the badge says the user is needed once either lasts too long.
         self.secretary_missing_since = None
         self.secretary_waiting_since = None
+        # The secretary's failed turns in a row, counted only once a network check right after shows the network works
+        # (a failure while it's down is the network's, not the secretary's).
+        self.secretary_failures, self._unconfirmed_failures = 0, 0
         self.terminals.on_turn_end = self._terminal_turn_end
+        self.terminals.on_turn_failure = self._terminal_turn_failure
         with self.store.transaction() as connection:
             connection.execute(
                 "INSERT OR IGNORE INTO secretary_sessions(secretary_id,engine,updated_at) VALUES ('personal','claude',?)",
@@ -469,11 +473,25 @@ class SecretaryCoordinator:
                           "checked_at": self.clock.now().isoformat()}
         return state == "trusted"
 
+    def _terminal_turn_failure(self, terminal, text):
+        """A secretary turn failed: check the network at once, then count it (see confirm_failures)."""
+        from attention.agents.terminals import SECRETARY
+        if terminal.key == SECRETARY:
+            self._unconfirmed_failures += 1
+            self.availability.next_probe = None
+
+    def confirm_failures(self, network_ok: bool):
+        """Called after each network check: failures since the last one count only if the network works."""
+        if network_ok:
+            self.secretary_failures += self._unconfirmed_failures
+        self._unconfirmed_failures = 0
+
     def _terminal_turn_end(self, terminal, payload):
         """An executor tab finished a turn: tell the secretary, with the executor's own last words."""
         from attention.agents.terminals import SECRETARY
         if terminal.key == SECRETARY:
             self._quick_exits = 0
+            self.secretary_failures, self._unconfirmed_failures = 0, 0
             self.availability.record_reachable()   # it just answered: the network and model are fine
         if terminal.role == "user":
             # A session the user took over for a task: it has no reporting tools, so its turns are reported here.
@@ -1632,11 +1650,11 @@ class SecretaryCoordinator:
     async def _deliver_to_terminal(self, actionable):
         from attention.agents.terminals import SECRETARY
         if not self.terminals.can_inject(SECRETARY):
+            from attention.runtime.secretary_status import STUCK_HOLDS, awake
             terminal = self.terminals.get(SECRETARY)
-            if terminal is not None and getattr(terminal, "hold_reason", None) == "busy":
-                self.secretary_waiting_since = None   # mid-turn: working on something, not stuck
-            elif terminal is not None and self.secretary_waiting_since is None:
-                from attention.runtime.secretary_status import awake
+            if terminal is None or getattr(terminal, "hold_reason", None) not in STUCK_HOLDS:
+                self.secretary_waiting_since = None   # the user's draft, mid-turn, a retry wait: not the secretary stuck
+            elif self.secretary_waiting_since is None:
                 self.secretary_waiting_since = awake(self)
             return {"started": [], "waiting": "secretary_busy"}
         self.secretary_waiting_since = None

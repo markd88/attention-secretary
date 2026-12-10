@@ -840,21 +840,39 @@
   }
   window.ddGoToStatus = goToStatus;
   $("service-state").addEventListener("click", goToStatus);
+  // ---- Losing the Host: one failed refresh says nothing about the secretary; after about 30 s of them the badge stops
+  // showing its last state (it might say "working" with the Host gone) and says it is reconnecting.
+  const RECONNECT_AFTER = 30000;
+  let lostSince = null;
+  function connectionLost(now = Date.now()) {
+    if(lostSince === null) lostSince = now;
+    if(now - lostSince < RECONNECT_AFTER) return false;
+    const badge = $("service-state");
+    badge.textContent = t("正在重新连接"); badge.dataset.state = "reconnecting"; badge.disabled = true;
+    return true;
+  }
+  function connectionBack() { lostSince = null; }
+  // ---- end of losing the Host
   async function refresh() {
     if(refreshing) return;
     refreshing = true;
+    let data;
+    try { data = await Promise.all([json("/v1/status"),json("/v1/secretary")]); }
+    catch(error) {
+      fresh = false; document.querySelectorAll("[data-write]").forEach(el => el.disabled = true);
+      connectionLost(); refreshing = false; return;
+    }
+    connectionBack();
     try {
-      [status,office] = await Promise.all([json("/v1/status"),json("/v1/secretary")]);
+      [status,office] = data;
       fresh = true;
       if(status.service.language && status.service.language !== lang) applyLanguage(status.service.language);  // changed elsewhere
       render();
       // The secretary may have marked something done meanwhile; a failed load here isn't the service being offline.
       if(selectedPage === "done") loadDone().catch(error => announce(error.message));
       refreshTerminals();
-    } catch(error) {
-      fresh = false;   // the badge keeps what it last said: one failed refresh says nothing about the secretary
-      document.querySelectorAll("[data-write]").forEach(el => el.disabled = true); announce(error.message);
-    } finally { refreshing = false; }
+    } catch(error) { announce(error.message); }   // the page's own mistake, not the Host or the secretary
+    finally { refreshing = false; }
   }
   // ---- Done items: the 已完成 page, grouped by the day they were done ------------------------------------------
   const DONE_GROUPS = localized({today:"今天", yesterday:"昨天", week:"本周更早", earlier:"更早"});

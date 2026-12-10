@@ -93,6 +93,7 @@ window.ATTENTION_STRINGS = {
     "{name}休息中": "{name} is resting",
     "{name}没能启动": "{name} couldn't start",
     "{name}最近没能回复": "{name} hasn't been able to reply",
+    "正在重新连接": "Reconnecting",
     "请从 Mac 应用打开工作窗口，建立本地连接。": "Open the work window from the Mac app to connect.",
     "JSON 格式不正确，输入已保留。": "That isn't valid JSON; your input is kept.",
     // start-up banner

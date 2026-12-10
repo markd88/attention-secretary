@@ -77,17 +77,28 @@ final class StatusItem: NSObject {
     /// The yellow line: open the window where the problem can be dealt with.
     @objc func goToStatus() { workWindow.goToStatus() }
     /// The menu enables an item that has an action, so the line gets one only while it is yellow.
+    private var failedPolls = 0
     private var needsUser = false { didSet { DispatchQueue.main.async {
         self.statusLine.action = self.needsUser ? #selector(self.goToStatus) : nil
         self.statusLine.isEnabled = self.needsUser
     } } }
     func refresh() {
         client.connect { result in
-            guard case .success(let endpoint) = result else { self.setConnected(false); self.setStatus(L("后台已停止"), .off); self.setPet(.sleep); return }
+            // One failed poll (every 10 s) says nothing; three in a row (~30 s, as the window) do.
+            guard case .success(let endpoint) = result else {
+                self.failedPolls += 1
+                if self.failedPolls >= 3 { self.needsUser = false; self.setConnected(false); self.setStatus(L("后台已停止"), .off); self.setPet(.sleep) }
+                return
+            }
             self.setConnected(true)
             self.workWindow.reconnect(endpoint)
             self.client.request(path: "/v1/status") { result in
-                guard case .success(let status) = result, let service = status["service"] as? [String: Any] else { self.setStatus(L("连接中断"), .off); return }
+                guard case .success(let status) = result, let service = status["service"] as? [String: Any] else {
+                    self.failedPolls += 1
+                    if self.failedPolls >= 3 { self.needsUser = false; self.setStatus(L("连接中断"), .off) }
+                    return
+                }
+                self.failedPolls = 0
                 self.workStopped=service["work_stopped"] as? Bool ?? false
                 self.stopConfirmed=service["stop_confirmed"] as? Bool ?? false
                 let stopConfirmed=self.stopConfirmed

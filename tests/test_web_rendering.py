@@ -171,3 +171,14 @@ def test_notices_from_clicks_go_away_and_states_stay():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert "states stay" in result.stdout
+
+
+def test_the_badge_says_reconnecting_only_after_the_host_is_unreachable_for_a_while():
+    import shutil, subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node is required")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", str(root / "tests/js/reconnect_badge_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr

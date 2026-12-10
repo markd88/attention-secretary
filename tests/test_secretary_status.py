@@ -1,4 +1,23 @@
-"""The secretary's badge: working, resting, or one of two things Attention sees itself that need the user."""
+"""The secretary's badge: working, resting, or one of two things Attention sees itself that need the user.
+
+The scenario table agreed with the user (2026-12-10), row → test:
+ 1 idle → resting, 2 replying → working: test_resting_when_idle_and_working_while_any_terminal_is_mid_turn
+ 3 an executor working → working: test_an_executor_at_work_counts_as_working
+ 4/11 mid-turn however long → working, never yellow: test_waiting_while_the_secretary_is_mid_turn_does_not_count
+ 5 network down, idle → resting: test_the_network_down_shows_nothing
+ 6 failures while the network is down → resting: test_failures_while_the_network_is_down_are_the_networks_not_the_secretarys
+ 7 two failures with the network up → not_replying: test_failures_while_the_network_works_count (+ two_failed_turns…)
+ 8 one failure → resting: test_two_failed_turns_in_a_row…, test_what_a_failure_says_never_decides_it
+ 9 sign-in screen 10 min → not_replying: test_something_waiting_ten_awake_minutes…; trust: test_a_folder_trust_question…
+10 the user's draft → unaffected: test_a_draft_or_typing_holding_messages_back_is_not_the_secretary_failing
+12 tool missing/old → not_started: test_a_tool_that_cannot_start_needs_the_user
+13 no tool chosen → not_started: test_no_tool_chosen_or_work_disabled_is_not_started
+14 restarted within seconds → unchanged, 16 missing 90 s → not_started: test_a_missing_secretary_terminal…
+15 quits right after starting twice → not_started: test_quitting_twice_right_after_starting_needs_the_user
+17 a night asleep doesn't count: test_time_asleep_never_counts
+18 quitting/updating → resting: test_quitting_or_updating_shows_resting
+19/20 the window losing the Host: tests/js/reconnect_badge_harness.js (test_web_rendering)
+"""
 import asyncio
 import json
 import time
@@ -86,6 +105,7 @@ def test_two_failed_turns_in_a_row_mean_the_secretary_is_not_replying_until_one_
     Inbox(host.store).receive_user_message("FAILTURN 第一条", USER)
     tick(host)
     assert wait_for(lambda: terminal.failures == 1, host)
+    run_step(host, lambda target: True)
     assert shown(host)["state"] == "resting"              # one failure is common: a blip, a busy service
     original = host.terminals.inject
     async def failing(key, text, ids=(), note=None):
@@ -94,6 +114,7 @@ def test_two_failed_turns_in_a_row_mean_the_secretary_is_not_replying_until_one_
     terminal.retry_after = 0
     tick(host)
     assert wait_for(lambda: terminal.failures == 2, host)
+    run_step(host, lambda target: True)
     assert shown(host) == {"state": "attention", "reason": "not_replying", "target": "secretary"}
     host.terminals.inject = original
     terminal.retry_after = 0
@@ -165,3 +186,126 @@ def test_status_reports_the_badge_and_changes_are_logged(office):
     secretary_status.track(host, True)
     lines = [json.loads(line) for line in open(Path(host.events.folder) / "events.log", encoding="utf-8")]
     assert any(line["event"] == "secretary_status" and line["reason"] == "not_started" for line in lines)
+
+
+def hold_and_wait(host, awake, minutes):
+    Inbox(host.store).receive_user_message("明天提醒我交房租", USER)
+    tick(host)
+    awake.now += minutes * 60
+    tick(host)
+    return shown(host)
+
+
+def test_a_draft_or_typing_holding_messages_back_is_not_the_secretary_failing(office):
+    """The user's own unsent words keep Host messages out; the secretary itself is fine, so the badge ignores it."""
+    host, clock = office
+    awake = awake_clock(host)
+    terminal = ready_secretary(host)
+    terminal.user_draft_pending, terminal.draft = True, "明天记得"   # typed in the secretary's terminal, not sent
+    assert hold_and_wait(host, awake, 60)["state"] == "resting"
+    assert host.secretary_waiting_since is None
+
+
+def test_a_folder_trust_question_holding_messages_back_counts(office):
+    host, clock = office
+    awake = awake_clock(host)
+    terminal = ready_secretary(host)
+    terminal.awaiting_trust = True
+    assert hold_and_wait(host, awake, 11) == {"state": "attention", "reason": "not_replying", "target": "secretary"}
+
+
+def test_waiting_to_retry_after_one_failure_does_not_count(office):
+    host, clock = office
+    awake = awake_clock(host)
+    terminal = ready_secretary(host)
+    terminal.retry_after = time.time() + 3600
+    assert hold_and_wait(host, awake, 30)["state"] == "resting"
+
+
+def run_step(host, probe):
+    from attention.api.routes import create_app
+    from attention.contracts import RuntimeSettings
+    from attention.daemon import step
+    app = create_app(host, host.artifacts.paths, RuntimeSettings())
+    app.state.model_execution_enabled = True
+    host.availability.probe = probe
+    asyncio.run(step(host, app))
+
+
+def fail_twice(host, terminal):
+    original = host.terminals.inject
+    async def failing(key, text, ids=(), note=None):
+        await original(key, "FAILTURN " + text, ids, note=note)
+    host.terminals.inject = failing
+    Inbox(host.store).receive_user_message("第一条", USER)
+    tick(host)
+    assert wait_for(lambda: terminal.failures == 1, host)
+    return original
+
+
+def test_failures_while_the_network_is_down_are_the_networks_not_the_secretarys(office):
+    host, clock = office
+    terminal = ready_secretary(host)
+    fail_twice(host, terminal)
+    run_step(host, lambda target: False)                    # the network check right after the failure: down
+    terminal.retry_after = 0
+    Inbox(host.store).receive_user_message("第二条", USER)
+    tick(host)
+    assert wait_for(lambda: terminal.failures == 2, host)
+    run_step(host, lambda target: False)
+    assert shown(host)["state"] == "resting"
+
+
+def test_failures_while_the_network_works_count(office):
+    host, clock = office
+    terminal = ready_secretary(host)
+    fail_twice(host, terminal)
+    run_step(host, lambda target: True)
+    terminal.retry_after = 0
+    tick(host)
+    assert wait_for(lambda: terminal.failures == 2, host)
+    run_step(host, lambda target: True)
+    assert shown(host) == {"state": "attention", "reason": "not_replying", "target": "secretary"}
+
+
+def test_an_executor_at_work_counts_as_working(office, monkeypatch):
+    host, clock = office
+    ready_secretary(host)
+    listing = host.terminals.listing
+    monkeypatch.setattr(host.terminals, "listing", lambda: listing() + [{"key": "execution-1", "open": True, "idle": False}])
+    assert shown(host)["state"] == "working"
+
+
+def test_the_network_down_shows_nothing(office):
+    host, clock = office
+    awake = awake_clock(host)
+    ready_secretary(host)
+    for _ in range(3):
+        run_step(host, lambda target: False)
+        host.availability.next_probe = None
+        awake.now += 600
+    assert shown(host)["state"] == "resting"
+
+
+def test_time_asleep_never_counts(office):
+    """Awake time stops while the Mac sleeps; the wall clock running ahead a whole night changes nothing."""
+    host, clock = office
+    awake = awake_clock(host)
+    terminal = ready_secretary(host)
+    terminal.awaiting_login = True
+    Inbox(host.store).receive_user_message("明天提醒我交房租", USER)
+    tick(host)
+    from datetime import timedelta
+    clock.offset += timedelta(hours=9)                      # a night asleep: no awake time passed
+    tick(host)
+    assert shown(host)["state"] == "resting"
+
+
+def test_quitting_or_updating_shows_resting(office):
+    from attention.lifecycle import KEY
+    host, clock = office
+    ready_secretary(host)
+    host.setup = {"ok": False, "checks": []}
+    with host.store.transaction() as connection:
+        connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?)", (KEY, json.dumps({"stopped": True, "confirmed": True})))
+    assert shown(host) == {"state": "resting", "reason": None, "target": None}
