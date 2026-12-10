@@ -33,7 +33,7 @@
   function applyLanguage(next) {
     if(next === lang || !["zh","en"].includes(next)) return;
     lang = next; translateStatic(); signatures.clear();
-    if($("language")) $("language").value = lang;
+    renderLanguagePicker();
     if(status && office) { render(); renderServiceNotice(); }
     if(selectedPage === "settings") loadKit();
     renderCommunity();
@@ -1581,15 +1581,64 @@
   document.addEventListener("visibilitychange",() => { if(!document.hidden && capability) refresh(); });
   setInterval(() => { if(!document.hidden && capability) refresh(); },5000);
   recordStatic(); translateStatic();
-  $("language").value = lang;
+  const languageNames = {zh:"中文", en:"English"};
+  function renderLanguagePicker() {
+    $("language").textContent = languageNames[lang];
+    for(const option of $("language-popup").children) {
+      const selected = option.dataset.language === lang;
+      option.setAttribute("aria-pressed",String(selected));
+      option.lastElementChild.textContent = selected ? "✓" : "";
+    }
+  }
+  for(const [code,name] of Object.entries(languageNames)) {
+    const option = node("button","","tool-option");
+    option.type = "button"; option.dataset.language = code;
+    option.append(node("span",name),node("span","","tool-symbol"));
+    option.onclick = async () => {
+      closeLanguage(true);
+      if(code === lang) return;
+      $("language").disabled = true;
+      try { await json("/v1/settings/language",{language:code}); applyLanguage(code); }
+      catch(error) { announce(error.message); }
+      finally { $("language").disabled = false; }
+    };
+    $("language-popup").append(option);
+  }
+  renderLanguagePicker();
   const toolNames = {claude:"Claude Code", codex:"Codex"};
   let guideTool = null, detecting = false;
-  function closePicker(focus = false) {
-    $("tool-popup").hidden = true;
-    $("task-tool").setAttribute("aria-expanded","false");
-    guideTool = null;
-    if(focus) $("task-tool").focus();
+  function bindPicker(trigger, popup, onOpen, onClose) {
+    const container = trigger.parentElement;
+    function close(focus = false) {
+      popup.hidden = true;
+      trigger.setAttribute("aria-expanded","false");
+      if(onClose) onClose();
+      if(focus) trigger.focus();
+    }
+    trigger.onclick = () => {
+      if(!popup.hidden) return close();
+      popup.hidden = false;
+      trigger.setAttribute("aria-expanded","true");
+      onOpen();
+    };
+    document.addEventListener("click",event => {
+      if(!popup.hidden && !container.contains(event.target)) close();
+    });
+    container.addEventListener("focusout",event => {
+      if(event.relatedTarget && !container.contains(event.relatedTarget)) close();
+    });
+    container.addEventListener("keydown",event => {
+      if(event.key === "Escape" && !popup.hidden) { event.preventDefault(); close(true); }
+    });
+    return close;
   }
+  const closeLanguage = bindPicker($("language"),$("language-popup"),() => {
+    $("language-popup").querySelector('[aria-pressed="true"]').focus();
+  });
+  const closePicker = bindPicker($("task-tool"),$("tool-popup"),() => {
+    renderTaskTool();
+    $("tool-options").querySelector("button:not(:disabled)")?.focus();
+  },() => { guideTool = null; });
   function renderTaskTool() {
     const tools = office?.tools || {}, current = office?.task_tool || "claude";
     $("task-tool").textContent = toolNames[current];
@@ -1684,13 +1733,6 @@
       t("秘书会在 {tool} 上新开一个会话。事项、待办和你的偏好都存在 Attention 里，不会丢。已有任务继续用原来的工具。",{tool: name}),
       [[t("取消"), closeToolDialog], [t("换"), () => switchTool(chosen), true]]);
   }
-  $("task-tool").onclick = () => {
-    if(!$("tool-popup").hidden) return closePicker();
-    $("tool-popup").hidden = false;
-    $("task-tool").setAttribute("aria-expanded","true");
-    renderTaskTool();
-    $("tool-options").querySelector("button:not(:disabled)")?.focus();
-  };
   $("tool-back").onclick = () => {
     guideTool = null; renderTaskTool(); $("tool-options").querySelector("button:not(:disabled)")?.focus();
   };
@@ -1708,22 +1750,10 @@
     } catch(error) { announce(error.message); }
     finally { detecting = false; button.disabled = false; button.textContent = t("重新检测"); }
   };
-  document.addEventListener("click",event => { if(!event.target.closest(".tool-picker")) closePicker(); });
-  $("task-tool-row").addEventListener("keydown",event => {
-    if(event.key === "Escape" && !$("tool-popup").hidden) { event.preventDefault(); closePicker(true); }
-  });
-  $("task-tool-row").addEventListener("focusout", event => {
-    if(event.relatedTarget && !$("task-tool-row").contains(event.relatedTarget)) closePicker();
-  });
   // Esc closes the dialog only when it isn't checking.
   $("tool-dialog").addEventListener("cancel", event => {
     event.preventDefault();
     if($("tool-dialog").dataset.state !== "checking") closeToolDialog();
-  });
-  $("language").addEventListener("change",async () => {
-    const chosen = $("language").value;
-    try { await json("/v1/settings/language",{language: chosen}); applyLanguage(chosen); }
-    catch(error) { $("language").value = lang; announce(error.message); }
   });
   showPage(location.hash.slice(1));
 })();
