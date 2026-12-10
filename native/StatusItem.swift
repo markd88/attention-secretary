@@ -34,6 +34,7 @@ final class StatusItem: NSObject {
         if AppChannel.current.isDev { item.button?.title = "DEV" }
         setStatus(L("正在连接"), .none)
         statusLine.isEnabled = false
+        statusLine.target = self
         petToggle.target = self; petToggle.action = #selector(togglePet)
         buildMenu()
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.refresh() }
@@ -73,6 +74,13 @@ final class StatusItem: NSObject {
         DispatchQueue.main.async { self.buildMenu(); self.onLanguageChange?() }
     }
     @objc func openWindow() { workWindow.open() }
+    /// The yellow line: open the window where the problem can be dealt with.
+    @objc func goToStatus() { workWindow.goToStatus() }
+    /// The menu enables an item that has an action, so the line gets one only while it is yellow.
+    private var needsUser = false { didSet { DispatchQueue.main.async {
+        self.statusLine.action = self.needsUser ? #selector(self.goToStatus) : nil
+        self.statusLine.isEnabled = self.needsUser
+    } } }
     func refresh() {
         client.connect { result in
             guard case .success(let endpoint) = result else { self.setConnected(false); self.setStatus(L("后台已停止"), .off); self.setPet(.sleep); return }
@@ -92,24 +100,17 @@ final class StatusItem: NSObject {
                 }
                 self.state = service["state"] as? String ?? "idle"
                 self.followLanguage(service["language"] as? String)
-                let online = (service["availability"] as? [String: Any])?["online"] as? Bool ?? false
-                let model = service["model_state"] as? String ?? "unconfigured"
-                let setupFailed = ((service["setup"] as? [String: Any])?["ok"] as? Bool) == false
+                // Same three states as the window's badge, computed once by the Host.
+                let secretary = service["secretary"] as? [String: Any] ?? [:]
+                let reason = secretary["reason"] as? String
+                self.needsUser = (secretary["state"] as? String) == "attention"
                 if self.workStopped {
                     self.setStatus(stopConfirmed ? L("后台工作已停止，记录仍可查看") : L("Attention 没能停下来，还没退出，再试一次。"),.off);self.setPet(.sleep)
-                } else if setupFailed {
-                    // Attention can't start the user's tool (not there, too old); the window says why and offers "重新检查".
-                    self.setStatus(L("秘书没能启动，打开工作窗口看原因"), .problem); self.setPet(.sleep)
-                } else if service["trouble"] is [String: Any] {
-                    // Signed out, quota, model…: the tool says what's wrong in the secretary's terminal.
-                    self.setStatus(L("秘书遇到问题，打开工作窗口看看"), .waiting); self.setPet(.attention)
-                } else if (service["awaiting_trust"] as? Bool) == true {
-                    self.setStatus(L("需要你确认一次：到「秘书」页面信任文件夹"), .waiting); self.setPet(.attention)
-                } else if !online || model == "error" {
-                    self.setStatus(L("秘书离线"), .off); self.setPet(.sleep)
+                } else if self.needsUser {
+                    // The tool can't be started, or the secretary keeps failing to reply: clicking the line goes there.
+                    self.setStatus(reason == "not_started" ? L("秘书没能启动") : L("秘书最近没能回复"), .problem); self.setPet(.attention)
                 } else {
-                    // Working only while an agent is actually mid-turn (same rule as the window).
-                    let working = (service["activity"] as? String) == "working"
+                    let working = (secretary["state"] as? String) == "working"
                     // Something waiting on the user outranks work in progress: attention is the point of the pet.
                     let waiting = (service["waiting_on_you"] as? Int ?? 0) > 0
                     if waiting {

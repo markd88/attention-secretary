@@ -403,8 +403,13 @@ class TerminalManager:
     def _turn_ended_without_hook(self, terminal) -> bool:
         """A turn whose Stop hook never reported (it once hung for over ten minutes) would look busy for ever. Claude's
         own record says when a turn is over: its last message is a final answer and nothing came after. After a quiet
-        while, end the turn as if the hook had reported it; a late report of the same turn is then ignored."""
+        while, end the turn as if the hook had reported it; a late report of the same turn is then ignored. Codex has no
+        such record; a screen that stopped changing does the same job (see below)."""
         now = time.time()
+        if (getattr(terminal, "tool", "claude") == "codex" and not terminal.idle and terminal.prompted
+                and now - terminal.last_hook_at >= TURN_END_GRACE and now - terminal.last_activity >= TURN_END_GRACE):
+            # Codex's screen counts the seconds while it works; a screen quiet this long is sitting at its prompt.
+            return self._append_stop(terminal)
         if (terminal.idle or not terminal.prompted or getattr(terminal, "tool", "claude") != "claude" or not terminal.session_id
                 or now - terminal.last_hook_at < TURN_END_GRACE or now - terminal.fallback_checked_at < 30):
             return False
@@ -413,6 +418,10 @@ class TerminalManager:
             terminal.transcript = self._find_transcript(terminal)
         if terminal.transcript is None or not _final_answer_before(terminal.transcript, now - TURN_END_GRACE):
             return False
+        return self._append_stop(terminal)
+
+    def _append_stop(self, terminal) -> bool:
+        """End the turn as if its tool had reported it; a late report of the same turn is then ignored."""
         line = json.dumps({"hook_event_name": "Stop", "session_id": terminal.session_id, "attention_fallback": True})
         try:
             fd = os.open(terminal.hook_file, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)

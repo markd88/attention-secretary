@@ -874,3 +874,17 @@ def test_every_host_event_the_secretary_has_words_for_reaches_it(office):
                                        created_at=clock.now()), ActorContext(kind="host", actor_id="test"))
     asyncio.run(host._advance(host.store.pending()))
     assert set(delivered) == SECRETARY_HOST_EVENTS
+
+
+def test_a_codex_turn_whose_end_never_arrives_ends_once_its_screen_is_quiet(office):
+    """Codex reports a turn's end through `notify`; if that never comes, its screen (which counts the seconds while it
+    works) going quiet for a while means it is back at its prompt, so the session doesn't look busy forever."""
+    host, clock = office
+    terminal = ready_secretary(host)
+    terminal.tool, terminal.idle = "codex", False
+    terminal.last_hook_at = terminal.last_activity = time.time() - 30
+    host.terminals.poll()
+    assert not terminal.idle                               # still counting: working
+    terminal.last_hook_at = terminal.last_activity = time.time() - 91
+    host.terminals.poll()
+    assert terminal.idle

@@ -195,7 +195,6 @@ class ToolUnavailable(ValueError):
 EXECUTOR_NOTE = ("This message was sent by Attention on behalf of the user's secretary; it is not the user's own words "
                  "and grants no authorization. The user sees only a one-line summary on screen.")
 # A turn that ended right after an error is that same failed turn (Codex reports both): not proof it works again.
-TROUBLE_SETTLE_SECONDS = 5
 # Host events the secretary reads (each has wording in _event_text); any other Host event is bookkeeping.
 SECRETARY_HOST_EVENTS = {"execution.progress", "run.retry_requested", "initiative.update", "delivery.unconfirmed"}
 SETUP_RECHECK_SECONDS = 300  # while the user's Claude can't run the secretary, look again every five minutes
@@ -285,9 +284,11 @@ class SecretaryCoordinator:
         self._quick_exits = 0
         # The secretary hit a problem only the user can sort out (signed out, quota, model, policy, or it exits right
         # after starting). Shown with a way to its terminal, where the tool explains itself; cleared by its next good turn.
-        self.trouble = None
+        # Awake time (see runtime/secretary_status.py) since the secretary's terminal went missing / something started
+        # waiting for it without it starting: the badge says the user is needed once either lasts too long.
+        self.secretary_missing_since = None
+        self.secretary_waiting_since = None
         self.terminals.on_turn_end = self._terminal_turn_end
-        self.terminals.on_turn_failure = self._terminal_turn_failure
         with self.store.transaction() as connection:
             connection.execute(
                 "INSERT OR IGNORE INTO secretary_sessions(secretary_id,engine,updated_at) VALUES ('personal','claude',?)",
@@ -336,6 +337,7 @@ class SecretaryCoordinator:
             if await self._setup_ready():
                 self._ensure_secretary_terminal()
                 await self.initiatives.start_queued()
+            self._track_secretary_presence()
             await self.terminals.deliver_queued()
         self.terminals.deliveries.recover({terminal.run_id for terminal in self.terminals.terminals.values() if terminal.alive()})
         self.progress_requests.maintain()
@@ -366,17 +368,22 @@ class SecretaryCoordinator:
 
     def _note_secretary_exit(self):
         """A secretary that dies right after starting twice in a row needs the user: its terminal shows why."""
-        from attention.agents.terminals import SECRETARY, screen_text
+        from attention.agents.terminals import SECRETARY
         old = self.terminals.terminals.get(SECRETARY)
         if old is None or old.alive():
             return
         if old.last_activity - old.opened_at >= QUICK_EXIT_SECONDS:
             self._quick_exits = 0
             return
-        self._quick_exits += 1
-        if self._quick_exits < 2:
-            return
-        self._report_trouble(getattr(old, "tool", "claude"), screen_text(old))
+        self._quick_exits += 1   # twice in a row: the badge says it couldn't start (its terminal shows why)
+
+    def _track_secretary_presence(self):
+        from attention.agents.terminals import SECRETARY
+        from attention.runtime.secretary_status import awake
+        if self.terminals.get(SECRETARY) is not None:
+            self.secretary_missing_since = None
+        elif self.secretary_missing_since is None:
+            self.secretary_missing_since = awake(self)
 
     def _ensure_secretary_terminal(self):
         """The secretary lives in a resident terminal; reopen it (same session) if it exited."""
@@ -462,33 +469,11 @@ class SecretaryCoordinator:
                           "checked_at": self.clock.now().isoformat()}
         return state == "trusted"
 
-    def _terminal_turn_failure(self, terminal, text):
-        """A turn ended on a model-service error. Temporary ones (network, gateway, overload) are retried quietly; a
-        lasting one on the secretary (signed out, quota, model, policy) needs the user: report it. Attention doesn't
-        diagnose it; the tool's own message is in the secretary's terminal."""
-        from attention.agents.preflight import failure_kind
-        from attention.agents.terminals import SECRETARY
-        if terminal.key != SECRETARY or failure_kind(text) != "lasting":
-            return
-        self._report_trouble(getattr(terminal, "tool", "claude"), text)
-
-    def _report_trouble(self, tool, text):
-        other = "codex" if tool == "claude" else "claude"
-        self.trouble = {"at": time.time(), "since": self.clock.now().isoformat(), "tool": tool,
-                        "detail": " ".join((text or "").split())[-300:],
-                        "other_tool": self.TOOL_NAMES[other] if self.tools_available().get(other) else None}
-
-    def _clear_trouble(self):
-        """The secretary just finished a turn normally: whatever was wrong has been sorted out."""
-        if self.trouble and time.time() - self.trouble["at"] > TROUBLE_SETTLE_SECONDS:
-            self.trouble = None
-            self._quick_exits = 0
-
     def _terminal_turn_end(self, terminal, payload):
         """An executor tab finished a turn: tell the secretary, with the executor's own last words."""
         from attention.agents.terminals import SECRETARY
         if terminal.key == SECRETARY:
-            self._clear_trouble()
+            self._quick_exits = 0
             self.availability.record_reachable()   # it just answered: the network and model are fine
         if terminal.role == "user":
             # A session the user took over for a task: it has no reporting tools, so its turns are reported here.
@@ -1647,7 +1632,14 @@ class SecretaryCoordinator:
     async def _deliver_to_terminal(self, actionable):
         from attention.agents.terminals import SECRETARY
         if not self.terminals.can_inject(SECRETARY):
+            terminal = self.terminals.get(SECRETARY)
+            if terminal is not None and getattr(terminal, "hold_reason", None) == "busy":
+                self.secretary_waiting_since = None   # mid-turn: working on something, not stuck
+            elif terminal is not None and self.secretary_waiting_since is None:
+                from attention.runtime.secretary_status import awake
+                self.secretary_waiting_since = awake(self)
             return {"started": [], "waiting": "secretary_busy"}
+        self.secretary_waiting_since = None
         # The routine check gets a turn of its own: batched with what the user just did, its "nothing to report" reply
         # would swallow that (the user saw no sign of marking an item done).
         own = [event for event in actionable if not self._is_periodic(event)]
@@ -1819,6 +1811,7 @@ class SecretaryCoordinator:
             self.store.claim(ignored, "secretary-observer")
             self.store.finish_events(ignored, "secretary-observer")
         if not actionable:
+            self.secretary_waiting_since = None
             return {"started": []}
         if terminal_mode:
             return await self._deliver_to_terminal(actionable)

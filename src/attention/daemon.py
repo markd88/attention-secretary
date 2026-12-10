@@ -140,9 +140,14 @@ async def step(host, app):
             from attention.eventlog import of
             of(host).record("availability", online=shown["online"], reason=shown["reason"],
                             network_ok=availability.network_ok, failures=availability.network_failures)
+    from attention.runtime.secretary_status import track
     if online:
         await host.tick()
+        track(host, enabled)
         return
+    # Not handing the secretary anything now (no network, no tool): nothing is missing or waiting on its account.
+    host.secretary_missing_since = host.secretary_waiting_since = None
+    track(host, enabled)
     from attention.agents.connections import drain_local_reports
     drain_local_reports(host)
     host.followups.enqueue_due()

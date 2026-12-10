@@ -1,6 +1,6 @@
 """Before the secretary starts: can Attention start the user's Claude Code or Codex? Only what Attention itself can
 know: the command is there and recent enough. Sign-in, model and quota are the tool's own business: it shows them in
-the secretary's terminal, and a turn that fails on one of them is noticed afterwards (failure_kind).
+the secretary's terminal; Attention only notices that turns keep failing (runtime/secretary_status.py).
 """
 from __future__ import annotations
 
@@ -24,17 +24,6 @@ def _check(ident, label, ok, detail="", fix="", level=None, failure_category=Non
 def _version(text: str):
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
     return tuple(int(part) for part in match.groups()) if match else None
-
-
-def failure_kind(text: str) -> str:
-    """"temporary" (network, gateway, overload: retry quietly) or "lasting" (login, quota, policy, model: tell the user)."""
-    low = (text or "").lower()
-    lasting = ("invalid api key", "401", "403", "unauthorized", "authentication", "not logged in", "/login", "expired",
-               "usage limit", "quota", "credit balance", "billing", "subscription", "payment", "policy", "not allowed",
-               "invalid model", "model not found", "does not exist")
-    if any(word in low for word in lasting):
-        return "lasting"
-    return "temporary"
 
 
 class Preflight:

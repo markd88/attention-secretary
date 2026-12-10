@@ -166,7 +166,8 @@ def create_app(host, paths, settings) -> FastAPI:
             # items the user has accepted so far (it celebrates when this grows).
             # Whether the user's Claude can run the secretary; when not, the reason and the fix (shown in the window).
             result["service"]["setup"] = getattr(host, "setup", None)
-            result["service"]["trouble"] = getattr(host, "trouble", None)
+            from attention.runtime.secretary_status import compute as secretary_status
+            result["service"]["secretary"] = secretary_status(host, bool(getattr(app.state, "model_execution_enabled", False)))
             from attention import __version__
             result["service"]["version"] = __version__
             from attention import i18n

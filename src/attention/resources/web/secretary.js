@@ -34,18 +34,16 @@
     if(next === lang || !["zh","en"].includes(next)) return;
     lang = next; translateStatic(); signatures.clear();
     renderLanguagePicker();
-    if(status && office) { render(); renderServiceNotice(); }
+    if(status && office) render();
     if(selectedPage === "settings") loadKit();
     renderCommunity();
   }
   const stages = localized({exploring:"探索中",planned:"待推进",in_progress:"推进中",waiting:"等待中",result_ready:"结果就绪",completed:"已完成",accepted:"已接受",registered:"已登记",running:"执行中",idle:"本轮已结束",blocked:"有阻塞",waiting_user:"等待决策",stopped:"已停止跟进"});
   const kinds = localized({idea:"想法",task:"事项",project:"项目",information:"信息"});
-  const offlineReasons = localized({unconfigured:"未配置模型",disabled:"模型未启用",network:"网络不可用",model:"模型不可用"});
   const node = (tag, value, cls) => { const el = document.createElement(tag); if(value !== undefined) el.textContent = String(value); if(cls) el.className = cls; return el; };
   const empty = (root, value) => root.append(node("p", value, "empty"));
   // One notice at a time, in the top-right corner. What came of a click: "success" (green edge, gone after 4 s) or
-  // "error" (orange edge, gone after 8 s), both closable with ×. "state" (grey edge, no ×) describes how things are
-  // (work paused, the secretary offline) and stays until that changes; renderServiceNotice clears it.
+  // "error" (orange edge, gone after 8 s), both closable with ×.
   let noticeTimer = null;
   function announce(value, kind = "error") {
     const root = $("notice"); clearTimeout(noticeTimer);
@@ -122,9 +120,6 @@
     if(!response.ok) {
       let detail = "";
       try { const data = await response.json(); if(typeof data.detail === "string") detail = data.detail; } catch {}
-      let reason = null;
-      if(response.status === 503) { try { reason = (await response.clone().json()).detail?.reason; } catch {} }
-      if(reason) throw new Error(t("秘书离线：{reason}。消息没有发出，内容保留在输入框里，恢复后再发送。",{reason: offlineReasons[reason] || t("暂不可用")}));
       const error = new Error(failureMessage(response.status, detail));
       error.status = response.status; error.detail = detail;   // the server's own words, for callers that show them as-is
       throw error;
@@ -647,7 +642,7 @@
   });
   // Welcome screen. Steps 1-2 (working folder, background service) run in the Mac app before this page exists;
   // this page continues at step 3. It also shows up later when Attention can't start the user's tool (not there, too
-  // old). Sign-in and model problems are the tool's own: they show in the secretary's terminal (see renderTrouble).
+  // old). Sign-in and model problems are the tool's own: they show in the secretary's terminal.
   // Shown as a checklist: done steps get a tick, the current one spins, a failed one gets a cross with the fix under it.
   const WELCOME_STEPS = localized(["准备工作目录","启动本地后台","选择 AI 工具","检查版本","叫醒秘书"]);
   const LAST_STEP = WELCOME_STEPS.length;
@@ -804,22 +799,9 @@
   }
   function render() {
     $("today-date").textContent = new Intl.DateTimeFormat(locale(),{dateStyle:"full"}).format(new Date());
-    const model = status.service.model_state;
-    const badge = $("service-state");
-    const availability = status.service.availability;
     renderVersion(status.service);
-    const setup = status.service.setup;
-    renderWelcome(setup, status.service.awaiting_trust, status.service.awaiting_login);
-    if(setup && !setup.ok) {
-      badge.textContent = t("{name}没能启动",{name: office.secretary_name || t("秘书")}); badge.dataset.state = "offline";
-    } else if(availability && !availability.online) {
-      badge.textContent = t("{name}离线 · {reason}",{name: office.secretary_name || t("秘书"), reason: offlineReasons[availability.reason] || t("暂不可用")}); badge.dataset.state = "offline";
-    } else {
-      const working = status.service.activity === "working";
-      const name = office.secretary_name || t("秘书");
-      badge.textContent = t(model === "error" ? "{name}需要检查" : working ? "{name}工作中" : "{name}休息中",{name});
-      badge.dataset.state = model === "error" ? "offline" : working ? "working" : "resting";
-    }
+    renderWelcome(status.service.setup, status.service.awaiting_trust, status.service.awaiting_login);
+    renderBadge();
     $("home-updated").textContent = office.home_updated_at ? t("更新于 {time}",{time: when(office.home_updated_at)}) : t("尚未发布");
     renderToday();
     const actions=status.actionable || office.actionable;
@@ -839,35 +821,25 @@
   }
   // The secretary hit something only the user can sort out (signed out, quota, model, policy, or it keeps exiting).
   // Attention doesn't diagnose it: the tool explains itself in the secretary's terminal, so the banner leads there.
-  function renderTrouble() {
-    const trouble = status?.service?.trouble, root = $("trouble");
-    root.hidden = !trouble;
-    if(!trouble) { root.dataset.key = ""; return; }
-    const key = JSON.stringify([lang, trouble.since, trouble.other_tool]);
-    if(root.dataset.key === key) return;
-    root.dataset.key = key; root.replaceChildren();
-    const text = node("span", t("{name}遇到了点问题，需要你看一眼。", {name: office?.secretary_name || t("秘书")}));
-    if(trouble.other_tool) text.append(document.createTextNode(" " + t("也可以在设置里换成 {tool}。", {tool: trouble.other_tool})));
-    const look = node("button", t("去看看"), "primary"); look.type = "button";
-    look.addEventListener("click", () => openTerminal("secretary"));
-    root.append(text, look);
+  // The secretary's badge: working or resting, or (yellow, a button) one of two things that need the user. Attention
+  // only starts the AI tool; sign-in, quota and the like the tool says itself in the secretary's terminal.
+  const BADGE_TEXT = {working:"{name}工作中", resting:"{name}休息中", not_started:"{name}没能启动", not_replying:"{name}最近没能回复"};
+  function renderBadge() {
+    const shown = status.service.secretary || {state: "resting"}, badge = $("service-state");
+    const name = office.secretary_name || t("秘书");
+    badge.textContent = t(BADGE_TEXT[shown.reason || shown.state], {name});
+    badge.dataset.state = shown.state; badge.dataset.target = shown.target || "";
+    badge.disabled = shown.state !== "attention";
   }
-  // The service's own state shares the notice with short confirmations (导出、删除、跳转): a refresh replaces or clears
-  // only what it put there itself, so a confirmation stays its few seconds.
-  let serviceNotice = "";
-  function renderServiceNotice() {
-    renderTrouble();
-    // Work paused (an explicit stop, or an update that paused it) says so; it isn't a model problem.
-    const text = status.service.work_stopped ? t("工作已暂停。重新打开 Attention 就会继续。")
-      : status.service.model_state === "unconfigured" ? t("秘书还没连上 AI 工具，暂时收不到消息。")
-      : status.service.model_state === "disabled" ? t("秘书还没开始工作。重新打开 Attention 试试。")
-      : status.service.model_state === "error" ? t("秘书上一轮没做完，你发的消息和记录都还在。看看「需要你拍板」里有没有要处理的。") : "";
-    // A click's own success or error keeps its few seconds; the state shows on the refresh after it's gone.
-    const clickNotice = !$("notice").hidden && $("notice").className !== "notice-state";
-    if(text && $("notice").dataset.text !== text && !clickNotice) announce(text, "state");
-    else if(serviceNotice && $("notice").dataset.text === serviceNotice) announce("");
-    serviceNotice = text;
+  // Where the yellow badge (and the menu bar's line) takes the user.
+  function goToStatus() {
+    const target = status?.service?.secretary?.target;
+    if(target === "setup" && status.service.setup && !status.service.setup.ok) { welcome.dismissed = null; welcomeFail(status.service.setup); }
+    else if(target === "settings") showPage("settings");
+    else if(target === "secretary") openTerminal("secretary");
   }
+  window.ddGoToStatus = goToStatus;
+  $("service-state").addEventListener("click", goToStatus);
   async function refresh() {
     if(refreshing) return;
     refreshing = true;
@@ -879,9 +851,8 @@
       // The secretary may have marked something done meanwhile; a failed load here isn't the service being offline.
       if(selectedPage === "done") loadDone().catch(error => announce(error.message));
       refreshTerminals();
-      renderServiceNotice();
     } catch(error) {
-      fresh = false; $("service-state").textContent = t("秘书离线 · 显示上次记录"); $("service-state").dataset.state = "offline";
+      fresh = false;   // the badge keeps what it last said: one failed refresh says nothing about the secretary
       document.querySelectorAll("[data-write]").forEach(el => el.disabled = true); announce(error.message);
     } finally { refreshing = false; }
   }

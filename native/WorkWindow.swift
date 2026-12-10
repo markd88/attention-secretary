@@ -183,6 +183,13 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
             }
         }
     }
+    /// Open the window where the secretary's badge points (the start check, Settings or the secretary's terminal).
+    func goToStatus() {
+        open()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            self.web.evaluateJavaScript("window.ddGoToStatus && window.ddGoToStatus();", completionHandler: nil)
+        }
+    }
     func open() {
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
