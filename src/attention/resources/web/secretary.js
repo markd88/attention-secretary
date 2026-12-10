@@ -880,7 +880,7 @@
     const time = group === "today" || group === "yesterday"
       ? when.toLocaleTimeString(locale(),{hour:"2-digit",minute:"2-digit"})
       : when.toLocaleDateString(locale(),{month:"numeric",day:"numeric"});
-    const more = moreMenu([[t("补充结果"),() => tellResult(item.title)],[t("恢复"),() => restoreItem(item)],[t("删除"),() => deleteItem(item),"danger"]]);
+    const more = moreMenu([[t("说说结果 →"),() => tellResult(item.title)],[t("移回全部事项"),() => restoreItem(item)],[t("彻底删除"),() => deleteItem(item),"danger"]]);
     more.dataset.keep = "menu:" + item.id;
     row.append(title,node("span",time,"done-time"),more);
     return row;
@@ -1065,9 +1065,9 @@
       const moved = await json(`/v1/items/${encodeURIComponent(ident)}/tool`,{tool:other});
       await showExecutionTab(moved.terminal);
     }));
-    if(!open) menu.append(button(t("补充结果"),() => { $("detail-dialog").close(); tellResult(item.title); }),
-                          button(t("恢复"),async () => { await restoreItem(item); await openItem(ident); }));
-    const remove = button(t("删除"),() => deleteItem(item));
+    if(!open) menu.append(button(t("说说结果 →"),() => { $("detail-dialog").close(); tellResult(item.title); }),
+                          button(t("移回全部事项"),async () => { await restoreItem(item); await openItem(ident); }));
+    const remove = button(t("彻底删除"),() => deleteItem(item));
     remove.classList.add("danger"); menu.append(remove);
     if(data.task_session?.tool === "codex") meta.append(node("span","Codex","tag tool-tag"));
     meta.append(more); root.append(meta);
@@ -1115,7 +1115,7 @@
       }
       await showExecutionTab(opened.terminal);
     },true));
-    // A done item is for looking back: no more work on it from here, only 恢复 or 删除 in "⋯".
+    // A done item is for looking back: no more work on it from here, only 移回全部事项 or 彻底删除 in "⋯".
     if(open) actions.append(button(t("在秘书里更新"),async()=>{
       $("detail-dialog").close(); openTerminal("secretary");
       // Prefilled, not sent: the user finishes the sentence and presses Return themselves.

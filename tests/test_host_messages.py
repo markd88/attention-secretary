@@ -34,7 +34,7 @@ def test_the_users_clicks_in_the_window_read_as_what_they_did():
     said = lambda text: event("user", "user.message", {"text": text})
     cases = [
         ("Explicit item update from today's list: " + json.dumps({"item_id": "t1", "stage": "completed"}), "👆 你在首页标了做完了：向 DSO 提交离职报告"),
-        ("Explicit item restore: " + json.dumps({"item_id": "t1"}), "👆 你恢复了：向 DSO 提交离职报告"),
+        ("Explicit item restore: " + json.dumps({"item_id": "t1"}), "👆 你移回了全部事项：向 DSO 提交离职报告"),
         ("Explicit item update: " + json.dumps({"item_id": "t1", "fields": {"stage": "completed"}}), "👆 你标了做完了：向 DSO 提交离职报告"),
         ("Explicit item update: " + json.dumps({"item_id": "t1", "fields": {"title": "x"}}), "👆 你改了：向 DSO 提交离职报告"),
         ("今天先做报销", "💬 新消息：今天先做报销"),

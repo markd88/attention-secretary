@@ -127,7 +127,7 @@ def _window_action(text: str, item_title) -> str | None:
     if kind == "Explicit item update from today's list":
         return "👆 " + tr("你在首页标了做完了：") + title if stage == "completed" else ""   # reopened: its mark says it
     if kind == "Explicit item restore":
-        return "👆 " + tr("你恢复了：") + title
+        return "👆 " + tr("你移回了全部事项：") + title
     if kind == "Explicit item update":
         return "👆 " + (tr("你标了做完了：") if stage == "completed" else tr("你改了：")) + title
     return None

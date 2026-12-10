@@ -93,7 +93,7 @@ EN = {
     "你在首页撤销了标记：": "You undid your mark on: ",
     "你在首页放回了今天：": "You put this back on today: ",
     "你在首页标了做完了：": "You marked done on Today: ",
-    "你恢复了：": "You restored: ",
+    "你移回了全部事项：": "You moved back to All items: ",
     "你标了做完了：": "You marked done: ",
     "你改了：": "You changed: ",
     "你在首页确认了：": "You confirmed: ",
