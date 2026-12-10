@@ -121,7 +121,7 @@
   function showPage(name) {
     if(!["today","terminal","work","done","settings","about"].includes(name)) name = "today";
     selectedPage = name;
-    if(name === "terminal") $("draft-notice").hidden = true;   // there the unsent words are in front of the user
+    renderDraftNotice();   // 去发出 → only away from the secretary's page
     document.querySelectorAll(".page").forEach(el => el.hidden = el.id !== name);
     document.querySelectorAll("[data-page]").forEach(el => {
       if(el.dataset.page === name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");
@@ -1200,22 +1200,32 @@
     root.append(button(t("已核对，继续输入"),async()=>{ inputs.resume(key); root.hidden=true; term.xterm?.focus(); }));
   }
   const tabLabel = tab => `${tab.key === "secretary" ? (office?.secretary_name || t("秘书")) : tab.title}${tab.tool === "codex" ? " · Codex" : ""}${tab.open ? (tab.idle ? "" : " ●") : t("（已结束）")}`;
-  // The secretary listens to the user first: while something typed to it is unsent, it takes in nothing new. Away from
-  // its page, say so when that is holding back changes the user just made, with a way to go and send it.
-  function renderDraftNotice(tabs) {
-    const secretary = (tabs || []).find(tab => tab.key === "secretary");
-    const show = selectedPage !== "terminal" && !!secretary?.user_draft_pending && (office?.pending_inputs || 0) > 0;
-    const root = $("draft-notice");
-    if(root.hidden === !show && root.dataset.lang === lang) return;
-    root.hidden = !show; root.dataset.lang = lang;
-    if(!show) { root.replaceChildren(); return; }
-    const go = node("button",t("去发出 →"),"link-button notice-action"); go.type = "button";
-    go.addEventListener("click",() => { showPage("terminal"); openTerminal("secretary"); });
+  // The secretary listens to the user first: while something typed to it is unsent, it takes in nothing new. When that
+  // holds back changes the user just made, a notice stays (on every page) until they have reached the secretary:
+  // first 秘书在等你发出那条消息, then, once the words are sent or deleted, 正在把你刚才的改动交给秘书… until delivered.
+  var draftNoticeActive = false, draftNoticeTabs = [];
+  function renderDraftNotice(tabs = draftNoticeTabs) {
+    draftNoticeTabs = tabs || [];
+    const secretary = draftNoticeTabs.find(tab => tab.key === "secretary");
+    const waiting = (office?.pending_inputs || 0) > 0, drafting = !!secretary?.user_draft_pending;
+    if(drafting && waiting) draftNoticeActive = true;
+    if(!waiting) draftNoticeActive = false;
+    const state = !draftNoticeActive ? "" : drafting ? "draft" : "handing";
+    const root = $("draft-notice"), key = [state, state === "draft" && selectedPage !== "terminal", lang].join("|");
+    if(root.dataset.key === key) return;
+    root.dataset.key = key; root.hidden = !state;
+    if(!state) { root.replaceChildren(); return; }
+    if(state === "handing") { root.replaceChildren(node("span",t("正在把你刚才的改动交给秘书…"),"draft-notice-text")); return; }
     const tip = node("span","","help-tip"), help = node("button","?","help-button"); help.type = "button";
     help.setAttribute("aria-label",t("说明")); help.setAttribute("aria-describedby","draft-help");
     const text = node("span",t("秘书优先听你说话：你打了字还没发出时，它先等你。发出或删掉，它就接着处理你刚才的改动。"),"help-text help-wide");
     text.id = "draft-help"; text.setAttribute("role","tooltip"); tip.append(help,text);
-    root.replaceChildren(node("span",t("秘书在等你发出那条消息")), tip, go);
+    root.replaceChildren(node("span",t("秘书在等你发出那条消息"),"draft-notice-text"), tip);
+    if(selectedPage !== "terminal") {   // on the secretary's page the words are right there
+      const go = node("button",t("去发出 →"),"draft-notice-go"); go.type = "button";
+      go.addEventListener("click",() => { showPage("terminal"); openTerminal("secretary"); });
+      root.append(go);
+    }
   }
   async function refreshTerminals() {
     try {

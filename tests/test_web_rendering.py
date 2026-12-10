@@ -153,7 +153,7 @@ def test_an_unsent_message_holding_back_the_secretary_is_pointed_out():
     result = subprocess.run(["node", str(root / "tests/js/draft_notice_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
-    assert "only when unsent words" in result.stdout
+    assert "stays until the held-back changes reach the secretary" in result.stdout
     web = (root / "src/attention/resources/web/secretary.js").read_text()
     prefill = web.split("async function prefillSecretary(text) {", 1)[1].split("\n  }", 1)[0]
     assert prefill.index("await secretaryReadyForTyping()") < prefill.index("inputs.append")   # after the Host's own message
