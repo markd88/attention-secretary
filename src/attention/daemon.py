@@ -120,17 +120,26 @@ async def step(host, app):
     if stopped(host) or getattr(host.supervisor,"user_stopping",False):
         host.terminals.poll()
         return  # preserve data access, but no model/timer/retry work after explicit stop
+    availability = getattr(host, "availability", None)
     updates = getattr(host, "updates", None)
+    if availability is not None and availability.woke() and updates is not None:
+        updates.nudge()   # the Mac just woke: catch up on a release published while it slept
     if updates is not None and updates.due():
-        await asyncio.to_thread(updates.run)  # once a day at most, and only the latest version number
+        await asyncio.to_thread(updates.run)  # once a day, or a few hours after the last one on start or wake
     profile = getattr(host.adapter, "profile", None)
     enabled = bool(getattr(app.state, "model_execution_enabled", False))
-    availability = getattr(host, "availability", None)
     online = enabled and profile is not None and not isinstance(host.adapter, UnconfiguredAdapter)
     if online and availability is not None:
         env = await asyncio.to_thread(host.adapter.connection_env) if hasattr(host.adapter, "connection_env") else None
         await asyncio.to_thread(availability.check_network, profile, env)
-        online = availability.state()["online"]
+        online = availability.can_work()
+    if availability is not None:
+        shown = availability.state(profile is not None, enabled)
+        if shown["reason"] != getattr(host, "_shown_offline", None):   # what the window's badge says, when it changes
+            host._shown_offline = shown["reason"]
+            from attention.eventlog import of
+            of(host).record("availability", online=shown["online"], reason=shown["reason"],
+                            network_ok=availability.network_ok, failures=availability.network_failures)
     if online:
         await host.tick()
         return

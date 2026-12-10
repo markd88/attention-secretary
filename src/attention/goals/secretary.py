@@ -487,6 +487,7 @@ class SecretaryCoordinator:
         from attention.agents.terminals import SECRETARY
         if terminal.key == SECRETARY:
             self._clear_trouble()
+            self.availability.record_reachable()   # it just answered: the network and model are fine
         if terminal.role == "user":
             # A session the user took over for a task: it has no reporting tools, so its turns are reported here.
             with self.store.transaction() as connection:

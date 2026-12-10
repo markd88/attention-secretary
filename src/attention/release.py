@@ -18,6 +18,7 @@ from attention.channel import CHANNEL
 # "owner/name" of the public GitHub repository. Empty until the project is published (see RELEASING.md).
 REPOSITORY = ""
 CHECK_EVERY = timedelta(hours=24)
+CHECK_ON_WAKE = timedelta(hours=3)   # on start or after the Mac wakes, check again if the last check is this old
 
 
 def parse(version: str):
@@ -39,6 +40,10 @@ def latest_release(repository: str = REPOSITORY, opener=urllib.request.urlopen) 
 class UpdateCheck:
     def __init__(self, store, clock, fetch=latest_release, root=None):
         self.store, self.clock, self.fetch, self.root = store, clock, fetch, root
+        self.nudged = True   # a start counts like a wake
+
+    def nudge(self) -> None:
+        self.nudged = True
 
     def _setting(self, key):
         with self.store.transaction() as connection:
@@ -55,12 +60,14 @@ class UpdateCheck:
         if not REPOSITORY or CHANNEL == "dev":  # the dev app is never updated to the stable one
             return False
         try:
-            return self.clock.now() - datetime.fromisoformat(last["checked_at"]) >= CHECK_EVERY
+            age = self.clock.now() - datetime.fromisoformat(last["checked_at"])
+            return age >= CHECK_EVERY or (self.nudged and age >= CHECK_ON_WAKE)
         except (KeyError, ValueError, TypeError):
             return True
 
     def run(self) -> None:
         """Called from a worker thread when due; network errors just wait for the next day."""
+        self.nudged = False
         try:
             found, error = self.fetch(), None
         except Exception:  # offline, rate limited, repository renamed: try again tomorrow

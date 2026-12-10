@@ -93,3 +93,21 @@ def test_a_downloaded_new_version_is_ready_to_install(store, case, monkeypatch, 
     assert check.state()["downloaded"] is False          # an older download doesn't count
     (tmp_path / "updates" / "ready.json").write_text(json.dumps({"version": latest}))
     assert check.state()["downloaded"] is True
+
+
+def test_a_start_or_a_wake_catches_up_after_a_few_hours(store, case, monkeypatch):
+    """2026-12-10: 0.1.10 came out hours after the daily check, and the app said 「已是最新版本」 until the next day."""
+    monkeypatch.setattr(release, "REPOSITORY", "someone/attention")
+    check, calls = make(store, case, {"version": __version__})
+    check.run()
+    case.clock.advance(4 * 3600)
+    assert not check.due()                      # nothing happened since: still once a day
+    check.nudge()                               # the Mac woke (or the Host started)
+    assert check.due()
+    check.run()
+    check.nudge()
+    case.clock.advance(3600)
+    assert not check.due()                      # checked an hour ago: no need yet
+    fresh = UpdateCheck(store, case.clock, fetch=lambda: None)
+    case.clock.advance(3 * 3600)
+    assert fresh.due()                          # a new Host (start) counts as a wake

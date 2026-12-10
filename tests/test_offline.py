@@ -86,13 +86,22 @@ def test_unconfigured_or_disabled_model_is_offline(office):
 
 def test_network_loss_is_offline_and_status_says_why(office):
     host, app, client, clock, model, probes = office
+    awake = [1000.0]
+    host.availability.monotonic = lambda: awake[0]
+    def run(seconds):
+        awake[0] += seconds
+        clock.offset += timedelta(seconds=seconds)
     host.availability_reachable = False
     asyncio.run(step(host, app))
     assert probes == [("models.example", 8443)]
+    assert host.availability.can_work() is False                 # no work handed out meanwhile
+    assert availability(client)["online"] is True                # one failed check is not enough to say so
+    run(61)
+    asyncio.run(step(host, app))
     state = availability(client)
     assert state["online"] is False and state["reason"] == "network"
     host.availability_reachable = True
-    clock.offset = timedelta(minutes=10)
+    run(600)
     asyncio.run(step(host, app))
     assert availability(client)["online"] is True
 

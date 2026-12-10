@@ -586,30 +586,47 @@
     if(about.dataset.badge !== badge) { about.dataset.badge = badge; about.classList.toggle("has-badge", !!badge); }
     const note = checkingUpdate ? t("正在检查…") : !update.published ? t("这个版本还没有设置发布地址，暂时没法检查更新。")
       : update.error ? t("未能检查更新，请稍后重试。") : update.checked_at ? t("已是最新版本") : t("软件更新");
+    const checked = !checkingUpdate && update.published && update.checked_at ? checkedWhen(update.checked_at) : "";
     $("check-update").hidden = !!state;
-    const key = JSON.stringify([lang, update.latest, note, state, percent, updateProgress?.message]);
+    const key = JSON.stringify([lang, update.latest, note, checked, state, percent, updateProgress?.message]);
     if(line.dataset.key === key) return;
     line.dataset.key = key; line.replaceChildren();
     line.dataset.state = state || (checkingUpdate || update.error || !update.checked_at || !update.published ? "idle" : "current");
-    if(!state) { line.append(node("strong", note)); return; }
-    const card = node("div","","update-card"), mb = bytes => (bytes / 1048576).toFixed(0);
-    const send = (name, value) => window.webkit.messageHandlers[name].postMessage(value);
-    if(state === "available") {
-      card.append(node("strong",t("有新版本 {v}",{v: update.latest})));
-      if(inApp()) card.append(button(t("更新"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));
-      else { const how = node("p","","subtle"); how.append(document.createTextNode(t("在终端运行 ")),inlineMarkdown("`attention update`")); copyableInline(how); card.append(how); }
-    } else if(state === "downloading" || state === "verifying") {
-      card.append(node("strong",t("正在下载 {v}",{v: update.latest})));
-      const bar = node("div","","update-bar"), fill = node("div","","update-fill"); fill.style.width = percent + "%"; bar.append(fill); card.append(bar);
-      card.append(node("p", state === "verifying" ? t("正在核对安装包…") : updateProgress.total ? t("{p}% · {a} / {b} MB",{p: percent, a: mb(updateProgress.received), b: mb(updateProgress.total)}) : t("正在连接…"),"subtle"));
-      if(state === "downloading") card.append(button(t("取消"),() => send("cancelUpdate", "")));
-    } else if(state === "ready") {
-      card.append(node("strong",t("更新已下载 · {v}",{v: update.latest})), node("p",t("秘书空闲时会自动更新。"),"subtle"));
-    } else if(state === "failed") {
-      card.append(node("strong",t("下载没有完成")), node("p",updateProgress.message || t("检查一下网络，再试一次。"),"subtle"));
-      card.append(button(t("重试"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));
-    }
+    // Left: what is going on, with one quiet line under it. Right: the one thing to do (检查更新 sits there when idle).
+    const card = node("div","","update-card"), words = node("div","","update-text"), actions = node("div","","update-actions");
+    const title = text => words.append(node("strong", text)), detail = (text, cls = "subtle") => words.append(node("p", text, cls));
+    card.append(words, actions);
     line.append(card);
+    if(!state) { title(note); if(checked && !update.error) detail(checked); return; }
+    const mb = bytes => (bytes / 1048576).toFixed(0);
+    const send = (name, value) => window.webkit.messageHandlers[name].postMessage(value);
+    const start = () => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); };
+    if(state === "available") {
+      title(t("有新版本 {v}",{v: update.latest}));
+      if(inApp()) { detail(t("下载后，秘书空闲时自动安装。")); actions.append(button(t("更新"), start, true)); }
+      else { const how = node("p","","subtle"); how.append(document.createTextNode(t("在终端运行 ")),inlineMarkdown("`attention update`")); copyableInline(how); words.append(how); }
+    } else if(state === "downloading" || state === "verifying") {
+      title(t("正在下载 {v}",{v: update.latest}));
+      const bar = node("div","","update-bar"), fill = node("div","","update-fill"); fill.style.width = percent + "%"; bar.append(fill); words.append(bar);
+      detail(state === "verifying" ? t("正在核对安装包…") : updateProgress.total ? t("{p}% · {a} / {b} MB",{p: percent, a: mb(updateProgress.received), b: mb(updateProgress.total)}) : t("正在连接…"));
+      if(state === "downloading") actions.append(button(t("取消"),() => send("cancelUpdate", "")));
+    } else if(state === "ready") {
+      title(t("更新已下载 · {v}",{v: update.latest})); detail(t("秘书空闲时会自动更新。"));
+    } else if(state === "failed") {
+      title(t("下载没有完成")); detail(updateProgress.message || t("检查一下网络，再试一次。"));
+      actions.append(button(t("重试"), start, true));
+    }
+  }
+  // When the last check ran, so "已是最新版本" never looks stale: 今天 15:01 检查 / 昨天 09:30 检查 / 12月9日检查.
+  function checkedWhen(iso) {
+    const when = new Date(iso);
+    if(isNaN(when)) return "";
+    const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), now = new Date();
+    const time = when.toLocaleTimeString(lang === "en" ? "en-US" : "zh-CN", {hour:"2-digit", minute:"2-digit", hour12:false});
+    const days = Math.round((day(now) - day(when)) / 86400000);
+    if(days === 0) return t("今天 {time} 检查",{time});
+    if(days === 1) return t("昨天 {time} 检查",{time});
+    return t("{date}检查",{date: lang === "en" ? when.toLocaleDateString("en-US",{month:"short", day:"numeric"}) : `${when.getMonth()+1}月${when.getDate()}日`});
   }
   // The desktop pet lives in the Mac app, so this switch only shows inside it; the menu bar's toggle stays in sync.
   if(window.webkit?.messageHandlers?.setPetVisible) {
