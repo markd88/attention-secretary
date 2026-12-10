@@ -190,9 +190,25 @@ def test_the_secretary_is_told_its_initiative_and_the_requested_by_rule():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1] / "src/attention/resources"
     dispatch = (root / "plugins/attention/skills/attention-dispatch/SKILL.md").read_text()
-    assert "requested_by" in dispatch and "pre-research" in dispatch and "queued" in dispatch
-    assert "pre-research" in (root / "secretary.md").read_text()
-    assert "pre-research" in (root / "plugins/attention/skills/attention-intake/SKILL.md").read_text()
+    assert "requested_by" in dispatch
+
+
+def test_the_secretary_offers_a_first_step_instead_of_starting_it_silently():
+    """Decided 2026-12-10: when an executor could do an item's first step (research, lists, drafts, or a session for
+    code), the secretary asks: in the new item's draft, and collected into one question on a routine check. Only the
+    user's yes starts it, cited as requested_by; nothing starts on the secretary's own initiative."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "src/attention/resources"
+    dispatch = (root / "plugins/attention/skills/attention-dispatch/SKILL.md").read_text()
+    intake = (root / "plugins/attention/skills/attention-intake/SKILL.md").read_text()
+    rules = (root / "secretary.md").read_text()
+    assert "Offering to do the first step" in dispatch
+    for kind in ("research", "list", "draft", "去推进"):
+        assert kind in dispatch, kind
+    assert "never start it on your own" in dispatch and "requested_by" in dispatch
+    assert "**先做第一步**" in intake and "requested_by" in intake
+    assert "you may start it right away" not in intake
+    assert "Offering to do the first step" in rules and "and start it;" not in rules
 
 
 def test_the_window_sees_the_initiative_and_the_tasks_workspace(office):

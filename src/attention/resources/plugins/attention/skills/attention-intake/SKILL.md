@@ -42,11 +42,17 @@ their words, earlier messages and saved knowledge. At most three questions, in o
 > - **截止**：没定
 > - **下一步**：列出开源前要清理的内容
 > - **文件夹**：无
+> - **先做第一步**：我可以先派人列出开源前要清理的内容，要的话说一声
 >
 > 这样记可以吗？要改哪里直接说。
 
 Keep each line short and in the user's language. Mark a line that doesn't exist yet: **线**：创业（新建）. If the user
-said it belongs to no line, write **线**：不归线. Leave out the folder line when it doesn't apply. If the user changes
+said it belongs to no line, write **线**：不归线. Leave out the folder line when it doesn't apply.
+
+Add **先做第一步** whenever an executor could do the first step without the user (research, a list, a draft, or for
+code in a project folder: 去推进, opening the task's session). Say concretely what it would do. Leave the line out when
+the first step needs the user themself (paperwork, contacting someone, paying) or the item is personal life. See
+attention-dispatch, "Offering to do the first step". If the user changes
 a line, apply it; show the draft again only when the change is substantial.
 
 ## 4. Write it on their yes
@@ -59,8 +65,9 @@ a line, apply it; show the draft again only when the change is substantial.
   then use the id it returns. "不归线": no project_id.
 - Project folder: set project_dir only to a folder the user named.
 - Then answer in one line: 记好了。 Don't repeat the draft.
-- If the new item qualifies for pre-research (see attention-dispatch), you may start it right away instead of waiting
-  for the next routine check; say so in the same line, e.g. 记好了，我先查一轮资料。
+- If the user also said yes to **先做第一步** ("可以，先做吧", "都行，查一下"), right after create_item call
+  create_execution for the new item with `requested_by` = that same message, and answer 记好了，已经派人先做第一步。
+  A plain "可以 / 记吧" only records the item: don't start anything and don't ask again.
 
 ## When to skip steps
 

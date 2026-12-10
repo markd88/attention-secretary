@@ -880,9 +880,10 @@ class SecretaryCoordinator:
                                 mode: Literal["managed", "external"] = "managed", requested_by: str | None = None):
         """Hand complex work to an independent session, retaining only high-level tracking.
         A task keeps one managed execution session: a new request for the same task continues that session.
-        requested_by: the ID of the user's own message asking for this work. Without it this is your own initiative,
-        allowed only within the attention-dispatch Skill's limits (first-round research of an item not started yet,
-        no project folder, no session yet); over capacity it is queued, not dropped."""
+        requested_by: the ID of the user's own message asking for this work (including their yes to a first step you
+        offered). Without it this is your own initiative: don't start work that way; offer the first step and wait for
+        the user's yes (attention-dispatch Skill). The Host still limits it to first-round research of an item not
+        started yet, no project folder, no session yet, and queues it over capacity."""
         if requested_by is not None:
             self.ledger._require_user_word([requested_by], "ask for this work")
         elif mode == "managed":
