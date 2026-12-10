@@ -18,11 +18,10 @@
 
 1. 检查标签和代码里的版本号一致；
 2. 把仓库地址写进 App（`src/attention/release.py` 的 `REPOSITORY`），让「有新版本」的检查生效；
-3. 跑全部测试；
-4. 分别为 Apple 芯片和 Intel 打包 `Attention.app`，生成 zip 和 DMG；
-5. 用发布私钥给发布清单签名，并当场用安装器里的公钥验一遍；
-6. 创建 GitHub Release，上传 App、DMG、`SHA256SUMS`、`release-manifest.json` 和签名；
-7. 如果仓库设置了 `NPM_TOKEN`，把仓库地址写进 npm 包，发布 `attention-secretary`。
+3. 分别为 Apple 芯片和 Intel 打包 `Attention.app`，再用打好的 App 跑一遍全部测试（只跑这一遍），然后生成 zip 和 DMG；
+4. 用发布私钥给发布清单签名，并当场用安装器里的公钥验一遍；
+5. 创建 GitHub Release，上传 App、DMG、`SHA256SUMS`、`release-manifest.json` 和签名；
+6. 如果仓库设置了 `NPM_TOKEN`，把仓库地址写进 npm 包，发布 `attention-secretary`。
 
 ## 步骤
 
