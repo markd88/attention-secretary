@@ -542,7 +542,7 @@
       root.append(group);
     });
   }
-  let updateNote = "";  // the result of the last t("检查更新") click
+  let checkingUpdate = false;
   // Updating from the app: 更新 downloads the new version in the background (progress here, via ddUpdateEvent); once
   // it's downloaded the Mac app installs it by itself as soon as the secretary is idle. Only that covers the window.
   let updateProgress = null;  // {state: "downloading"|"verifying"|"failed", received, total, message}
@@ -573,15 +573,18 @@
     const badge = state === "downloading" ? percent + "%" : "";
     const about = document.querySelector('nav [data-page="about"]');
     if(about.dataset.badge !== badge) { about.dataset.badge = badge; about.classList.toggle("has-badge", !!badge); }
-    const key = JSON.stringify([lang, update.latest, update.published, updateNote, state, percent, updateProgress?.message]);
+    const note = checkingUpdate ? t("正在检查…") : !update.published ? t("这个版本还没有设置发布地址，暂时没法检查更新。")
+      : update.error ? t("未能检查更新，请稍后重试。") : update.checked_at ? t("已是最新版本") : t("软件更新");
+    $("check-update").hidden = !!state;
+    const key = JSON.stringify([lang, update.latest, note, state, percent, updateProgress?.message]);
     if(line.dataset.key === key) return;
     line.dataset.key = key; line.replaceChildren();
-    if(!state) { if(updateNote) line.append(node("p",t(updateNote,{v: update.current}),"subtle")); return; }
+    line.dataset.state = state || (checkingUpdate || update.error || !update.checked_at || !update.published ? "idle" : "current");
+    if(!state) { line.append(node("strong", note)); return; }
     const card = node("div","","update-card"), mb = bytes => (bytes / 1048576).toFixed(0);
     const send = (name, value) => window.webkit.messageHandlers[name].postMessage(value);
     if(state === "available") {
       card.append(node("strong",t("有新版本 {v}",{v: update.latest})));
-      if(update.url) { const notes = document.createElement("a"); notes.href = update.url; notes.target = "_blank"; notes.rel = "noopener noreferrer"; notes.textContent = t("看看改了什么"); card.append(notes); }
       if(inApp()) card.append(button(t("更新"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));
       else { const how = node("p","","subtle"); how.append(document.createTextNode(t("在终端运行 ")),inlineMarkdown("`attention update`")); copyableInline(how); card.append(how); }
     } else if(state === "downloading" || state === "verifying") {
@@ -590,7 +593,7 @@
       card.append(node("p", state === "verifying" ? t("正在核对安装包…") : updateProgress.total ? t("{p}% · {a} / {b} MB",{p: percent, a: mb(updateProgress.received), b: mb(updateProgress.total)}) : t("正在连接…"),"subtle"));
       if(state === "downloading") card.append(button(t("取消"),() => send("cancelUpdate", "")));
     } else if(state === "ready") {
-      card.append(node("strong",t("{v} 下载好了",{v: update.latest})), node("p",t("秘书空闲时会自动更新。"),"subtle"));
+      card.append(node("strong",t("更新已下载 · {v}",{v: update.latest})), node("p",t("秘书空闲时会自动更新。"),"subtle"));
     } else if(state === "failed") {
       card.append(node("strong",t("下载没有完成")), node("p",updateProgress.message || t("检查一下网络，再试一次。"),"subtle"));
       card.append(button(t("重试"),() => { updateProgress = {state:"downloading", received:0, total:0}; renderVersion(service); send("updateApp", update.latest); },true));
@@ -606,15 +609,13 @@
   // The Dock icon or the menu bar brought the window back: stay on the same page, just bring its data up to date.
   window.ddWindowOpened = () => { if(capability) refresh(); };
   $("check-update").addEventListener("click",async () => {
-    const button = $("check-update"); button.disabled = true; button.textContent = t("正在检查…");
-    try {
-      const state = await json("/v1/updates/check",{});
-      status.service.update = state;
-      updateNote = !state.published ? "这个版本还没有设置发布地址，暂时没法检查更新。"
-        : state.latest ? "" : state.error ? "没连上 GitHub，稍后再试。" : "已经是最新版本（{v}）。";
-      renderVersion(status.service);
-    } catch(error) { announce(error.message); }
-    finally { button.textContent = t("检查更新"); button.disabled = !fresh; }
+    if(checkingUpdate) return;
+    checkingUpdate = true;
+    const button = $("check-update"); button.disabled = true;
+    renderVersion(status.service);
+    try { status.service.update = await json("/v1/updates/check",{}); }
+    catch(error) { announce(error.message); }
+    finally { checkingUpdate = false; button.disabled = !fresh; renderVersion(status.service); }
   });
   // Welcome screen. Steps 1-2 (working folder, background service) run in the Mac app before this page exists;
   // this page continues at step 3. It also shows up later when Attention can't start the user's tool (not there, too
