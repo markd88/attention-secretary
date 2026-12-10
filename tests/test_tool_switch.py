@@ -188,3 +188,49 @@ def test_old_secretary_draft_still_blocks_switch(office, monkeypatch):
         host.set_task_tool(USER, "codex")
     assert host.terminals.get(SECRETARY) is terminal
     assert terminal.user_draft_pending and host.task_tool() == "claude"
+
+
+def test_codex_first_host_can_switch_to_a_later_desktop_claude(case, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from attention.api.routes import create_app
+    from attention.agents.user_claude import CLI_MARK, ENV_MARK, UserClaude
+    from attention.contracts import RuntimeSettings
+    from attention.daemon import build_host
+    from test_codex_sessions import FAKE_CODEX_HOOKS
+    from test_secretary_terminal import FAKE_CLAUDE
+
+    monkeypatch.setattr("attention.agents.user_claude.SYSTEM_BIN_DIRS", ())
+    binary_dir = tmp_path / "bin"
+    binary_dir.mkdir()
+    initial = binary_dir / "codex"
+    initial.write_text("#!" + sys.executable + " -I\nif __import__('sys').argv[1:] == ['--version']:\n"
+                       "    print('codex-cli 0.174.0'); raise SystemExit\n" + FAKE_CODEX_HOOKS)
+    initial.chmod(0o700)
+    def shell(*args, **kwargs):
+        return SimpleNamespace(stdout=f"{ENV_MARK}\nHOME={tmp_path}\0PATH={binary_dir}:/usr/bin:/bin\0\n{CLI_MARK}\n")
+    user = UserClaude(run=shell, base_env={"HOME": str(tmp_path)})
+    settings = RuntimeSettings()
+    host = build_host(case.paths, settings, user_claude=user)
+    try:
+        create_app(host, case.paths, settings).state.auth.bind_origin("http://127.0.0.1:8765")
+        monkeypatch.setattr(host, "_codex_hooks_ready", lambda: True)
+        assert host.tools_available() == {"codex": True, "claude": False}
+        host.set_task_tool(USER, "codex")
+        tick(host)
+        assert wait_for(lambda: "READY" in screen(host), host)
+        old = host.terminals.get(SECRETARY)
+        cli = tmp_path / "Library/Application Support/Claude/claude-code/2.1.341/build/claude.app/Contents/MacOS/claude"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("#!" + sys.executable + " -I\n" + FAKE_CLAUDE)
+        cli.chmod(0o700)
+        assert host.recheck_tools() == {"codex": True, "claude": True}
+        host.set_task_tool(USER, "claude")
+        assert wait_for(lambda: not old.alive(), host)
+        tick(host)
+        assert wait_for(lambda: "READY" in screen(host), host)
+        terminal = host.terminals.get(SECRETARY)
+        assert terminal.tool == "claude" and Path(terminal.process.args[0]) == cli
+        assert any(e.kind == "secretary.handoff" for e in host.store.pending())
+    finally:
+        host.terminals.close_now()
+        host.store.close()

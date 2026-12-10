@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -27,7 +28,22 @@ NOISE = {"PWD", "OLDPWD", "SHLVL", "_", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VE
          "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_EXECPATH"}
 NOISE_PREFIXES = ("ITERM_", "CLAUDE_AGENT_SDK_", "CLAUDE_CODE_DESKTOP_", "VSCODE_", "__CF")
 FALLBACK_PATHS = ("~/.local/bin", "~/.claude/local", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
+SYSTEM_BIN_DIRS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
 CACHE_SECONDS = 300
+
+
+def _desktop_cli(home: Path, env: dict) -> Path | None:
+    """Desktop downloads versioned CLI bundles and can retain a fixed copy during updates."""
+    from attention.agents.tool_health import runs
+
+    support = home / "Library/Application Support/Claude"
+    bundle = "claude.app/Contents/MacOS/claude"
+    versions = [path for path in (support / "claude-code").glob("*")
+                if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", path.name)]
+    candidates = [cli for path in sorted(versions, key=lambda p: tuple(map(int, p.name.split("."))), reverse=True)
+                  for cli in sorted(path.glob("*/" + bundle))]
+    candidates.extend(sorted((support / "claude-code-fixed").glob("*/" + bundle)))
+    return next((cli for cli in candidates if cli.is_file() and os.access(cli, os.X_OK) and runs(cli, env)), None)
 
 
 class UserClaude:
@@ -91,13 +107,17 @@ class UserClaude:
         if cli is None:
             home = Path(env.get("HOME") or self.base_env.get("HOME") or Path.home())
             directories = [Path(p) for p in env.get("PATH", "").split(":") if p]
-            common = [home / ".local/bin", home / ".claude/local", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+            common = [home / ".local/bin", home / ".claude/local", *SYSTEM_BIN_DIRS]
             for directory in [*directories, *common]:
                 candidate = directory / "claude"
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     cli = candidate
                     self.discovery_source = "path" if directory in directories else "known_location"
                     break
+            if cli is None:
+                cli = _desktop_cli(home, env)
+                if cli is not None:
+                    self.discovery_source = "desktop"
         self._env = {k: v for k, v in env.items() if k not in NOISE and not k.startswith(NOISE_PREFIXES)}
         self._cli = cli
         self._loaded_at = time.monotonic()

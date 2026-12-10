@@ -139,3 +139,26 @@ def test_detected_desktop_does_not_claim_cli_support(tmp_path):
     user.discovery=lambda:{"desktop_present":True}
     report=check(tmp_path,FakeClaude(),user)
     assert "桌面 App" in report["summary"] and "未找到" in report["summary"]
+
+
+def test_recheck_finds_working_desktop_claude_after_codex_only_setup(tmp_path, monkeypatch):
+    monkeypatch.setattr("attention.agents.user_claude.SYSTEM_BIN_DIRS", ())
+
+    def shell(*args, **kwargs):
+        return SimpleNamespace(stdout=f"{ENV_MARK}\nHOME={tmp_path}\0PATH=/usr/bin\0\n{CLI_MARK}\n")
+
+    user = UserClaude(run=shell, base_env={"HOME": str(tmp_path)})
+    assert user.cli_path() is None
+    cache = tmp_path / "Library/Application Support/Claude/claude-code"
+    for version in ("2.1.9", "2.1.10", "2.1.11"):
+        cli = cache / version / "build/claude.app/Contents/MacOS/claude"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("#!/bin/sh\n" + ("exit 1" if version == "2.1.11" else f"echo '{version} (Claude Code)'"))
+        cli.chmod(0o700)
+    user.refresh()
+    assert user.cli_path() == cache / "2.1.10/build/claude.app/Contents/MacOS/claude"
+    terminal = tmp_path / ".local/bin/claude"
+    terminal.parent.mkdir(parents=True)
+    terminal.touch(mode=0o700)
+    user.refresh()
+    assert user.cli_path() == terminal
