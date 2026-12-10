@@ -698,3 +698,43 @@ def test_a_turn_whose_hook_never_reported_ends_from_claudes_own_record(office, t
     terminal.idle = False                          # (as if something else were going on)
     host.terminals._read_hooks(terminal)
     assert terminal.turns == turns and terminal.idle is False   # not counted as a second turn ending
+
+
+# What xterm.js in the window answers by itself when a fresh Claude starts (seen in Dev while switching tools).
+TERMINAL_REPLIES = (b'\x1b[I\x1b[8;0$y\x1b[?1007;0$y\x1b[?1;2c\x1b[1;1R', b'\x1b[O\x1b[?1;2c', b'\x1b[O', b'\x1b[I',
+                    b'\x1b]11;rgb:1e1e/1f1f/1c1c\x1b\\', b'\x1bP>|xterm.js(5.5.0)\x1b\\')
+
+
+def test_the_window_terminals_own_replies_are_not_the_user_typing(office):
+    # Each reply used to count as typing and hold Host messages for the typing grace: after a tool switch the
+    # handoff waited about 30 seconds while the window's terminal kept answering Claude and reporting focus.
+    host,clock=office
+    host.terminals.typing_grace=5.0
+    tick(host)
+    assert wait_for(lambda:'READY' in screen(host) and host.terminals.can_inject(SECRETARY),host)
+    terminal=host.terminals.get(SECRETARY)
+    before=terminal.last_user_input
+    for reply in TERMINAL_REPLIES:
+        host.terminals.write(USER,SECRETARY,reply)
+        assert host.terminals.can_inject(SECRETARY), reply
+    assert terminal.last_user_input==before and not terminal.user_draft_pending
+
+
+def test_a_focus_report_does_not_cancel_a_host_message_being_submitted(office):
+    host,clock=office;tick(host)
+    assert wait_for(lambda:'READY' in screen(host) and host.terminals.can_inject(SECRETARY),host)
+    terminal=host.terminals.get(SECRETARY)
+    terminal.host_delivery_id,terminal.awaiting_submit="delivery-1",True   # a Host message is on its way in
+    host.terminals.write(USER,SECRETARY,b'\x1b[O')
+    assert terminal.host_delivery_id=="delivery-1" and terminal.awaiting_submit
+
+
+def test_only_spaces_are_not_an_unsent_draft(office):
+    host,clock=office;tick(host)
+    assert wait_for(lambda:'READY' in screen(host),host)
+    terminal=host.terminals.get(SECRETARY)
+    row=lambda:next(t for t in host.terminals.listing() if t["key"]==SECRETARY)
+    for spaces in (b'   ','　　'.encode(),b'\t '):
+        host.terminals.write(USER,SECRETARY,spaces)
+        assert not terminal.user_draft_pending and row()["user_typing"] is False, spaces
+    host.terminals.write(USER,SECRETARY,b'\x15')   # clear the line again

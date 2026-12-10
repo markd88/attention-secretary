@@ -47,6 +47,10 @@ SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn
 _NOT_TYPED = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO.|\x1b")
 _PASTE = re.compile(rb"\x1b\[200~(.*?)\x1b\[201~", re.S)
 _HISTORY = re.compile(rb"\x1b\[[AB]|\x1bO[AB]")
+# Sent by the terminal itself, never typed: focus in/out, device attributes, cursor position, mode reports,
+# colour (OSC) replies, its version (DCS), window size reports.
+_TERMINAL_REPLIES = re.compile(rb"(?:\x1b\[[IO]|\x1b\[[?>][0-9;]*c|\x1b\[[0-9]+;[0-9]+R|\x1b\[\??[0-9]+;[0-9]+\$y"
+                               rb"|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[>!]\|[^\x1b]*\x1b\\|\x1b\[[0-9;]+t)+")
 
 
 def _track_draft(terminal, data: bytes) -> None:
@@ -671,14 +675,18 @@ class TerminalManager:
         terminal = self.get(key)
         if terminal is None:
             raise ValueError("Terminal is not open")
-        if terminal.host_delivery_id is not None:
+        # The window's terminal answers the tool's queries and reports focus by itself. That is not the user typing:
+        # counted as typing, every reply held Host messages back for the typing grace and cancelled one being sent.
+        reply_only = bool(_TERMINAL_REPLIES.fullmatch(data))
+        if terminal.host_delivery_id is not None and not reply_only:
             from attention.agents.terminal_hook import discard_pending
             discard_pending(terminal.hook_file)
             terminal.host_delivery_id = None
             terminal.injected = []
             terminal.awaiting_submit = False  # do not retry Enter into a user's new draft
-        terminal.last_user_input = terminal.last_activity = time.time()
-        _track_draft(terminal, data)
+        if not reply_only:
+            terminal.last_user_input = terminal.last_activity = time.time()
+            _track_draft(terminal, data)
         sent, deadline = 0, time.monotonic() + 2.0
         try:
             while sent < len(data):
@@ -694,6 +702,8 @@ class TerminalManager:
                         raise OSError("Terminal write deadline")
         except OSError:
             raise ValueError("Terminal input delivery unknown; verify before entering it again") from None
+        if reply_only:
+            return
         if getattr(terminal, "awaiting_login", False):
             terminal.user_draft_pending = False
             return  # typing on the sign-in screen is not a message to the agent
