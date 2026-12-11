@@ -144,3 +144,16 @@ def test_secretary_prompt_follows_language_even_without_a_kit(tmp_path):
     # The window puts 'About "<title>": ' (in the interface language) before what the user types; that isn't theirs.
     assert 'About "<title>":' in prompt and "item titles are not the user's words" in prompt
 
+
+
+def test_every_badge_text_has_english():
+    """The badge's texts sit in a table (BADGE_TEXT) and go through t() later, where the string scan can't see them."""
+    web = (ROOT / "src/attention/resources/web/secretary.js").read_text(encoding="utf-8")
+    block = web.split("const BADGE_TEXT = {", 1)[1].split("};", 1)[0]
+    texts = re.findall(r':\s*"((?:[^"\\]|\\.)*)"', block)
+    assert len(texts) >= 5
+    table = english_table()
+    assert sorted(s for s in texts if s not in table) == []
+    swift = (ROOT / "native/StatusItem.swift").read_text(encoding="utf-8")
+    for line in ("秘书没能启动", "秘书最近没能回复", "秘书在等你回答"):   # the menu bar's yellow lines
+        assert f'L("{line}")' in swift

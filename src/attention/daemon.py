@@ -135,7 +135,9 @@ async def step(host, app):
         online = availability.can_work()
     if availability is not None:
         shown = availability.state(profile is not None, enabled)
-        if shown["reason"] != getattr(host, "_shown_offline", None):   # what the window's badge says, when it changes
+        # Not shown anywhere any more (the badge only says what needs the user): kept for the diagnostic log, so a
+        # report can tell when the network really was down.
+        if shown["reason"] != getattr(host, "_shown_offline", None):
             host._shown_offline = shown["reason"]
             from attention.eventlog import of
             of(host).record("availability", online=shown["online"], reason=shown["reason"],

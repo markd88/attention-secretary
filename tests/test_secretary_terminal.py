@@ -422,12 +422,12 @@ def test_status_reports_working_only_while_a_terminal_is_mid_turn(office):
     headers = {"Authorization": "Bearer " + app.state.auth.ui_token}
     tick(host)
     assert wait_for(lambda: "READY" in screen(host), host)
-    assert client.get("/v1/status", headers=headers).json()["service"]["activity"] == "resting"  # just opened
+    assert client.get("/v1/status", headers=headers).json()["service"]["secretary"]["state"] == "resting"  # just opened
     host.terminals.write(USER, SECRETARY, b"hi\r")
     assert wait_for(lambda: host.terminals.get(SECRETARY).idle, host)
-    assert client.get("/v1/status", headers=headers).json()["service"]["activity"] == "resting"
+    assert client.get("/v1/status", headers=headers).json()["service"]["secretary"]["state"] == "resting"
     host.terminals.get(SECRETARY).idle = False  # a turn is in progress
-    assert client.get("/v1/status", headers=headers).json()["service"]["activity"] == "working"
+    assert client.get("/v1/status", headers=headers).json()["service"]["secretary"]["state"] == "working"
 
 
 def secretary_context(host):

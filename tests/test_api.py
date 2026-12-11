@@ -36,15 +36,16 @@ def test_worker_token_cannot_resolve_decision(case, store):
     assert response.status_code == 403
 
 
-def test_status_distinguishes_unconfigured_and_explicitly_disabled_model(case, store):
+def test_status_says_the_secretary_cannot_start_until_a_tool_is_chosen_and_enabled(case, store):
     from attention.contracts import ConnectionProfile
     from pathlib import Path
     app,client,headers,host,model = api(case,store)
-    assert client.get('/v1/status',headers=headers).json()['service']['model_state'] == 'unconfigured'
+    secretary = lambda: client.get('/v1/status',headers=headers).json()['service']['secretary']
+    assert secretary() == {"state": "attention", "reason": "not_started", "target": "settings"}   # no tool chosen
     host.adapter.profile = ConnectionProfile(profile_id='selected',cli_path=Path('/usr/bin/true'),model='test')
-    assert client.get('/v1/status',headers=headers).json()['service']['model_state'] == 'disabled'
+    assert secretary()["reason"] == "not_started"                                                    # not enabled
     app.state.model_execution_enabled = True
-    assert client.get('/v1/status',headers=headers).json()['service']['model_state'] == 'unverified'
+    assert secretary()["state"] != "attention"
     assert model.calls == []
 
 

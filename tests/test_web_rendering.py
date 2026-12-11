@@ -159,7 +159,7 @@ def test_an_unsent_message_holding_back_the_secretary_is_pointed_out():
     assert prefill.index("await secretaryReadyForTyping()") < prefill.index("inputs.append")   # after the Host's own message
 
 
-def test_notices_from_clicks_go_away_and_states_stay():
+def test_notices_from_clicks_go_away_and_can_be_closed():
     """User feedback 2026-12-09: 「这份结果打不开了」 never went away."""
     import shutil
     import subprocess
@@ -170,7 +170,7 @@ def test_notices_from_clicks_go_away_and_states_stay():
     result = subprocess.run(["node", str(root / "tests/js/notice_harness.js"), str(root / "src/attention/resources/web/secretary.js")],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
-    assert "states stay" in result.stdout
+    assert "close with ×" in result.stdout
 
 
 def test_the_badge_says_reconnecting_only_after_the_host_is_unreachable_for_a_while():

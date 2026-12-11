@@ -99,6 +99,7 @@ class Terminal:
         # Until the user answers, this terminal isn't working, it is waiting for them.
         self.waiting_on_user = False
         self.typed = ""  # Codex: text typed since the last Enter (it has no submit hook to say a turn began)
+        self.error_tail = b""  # Codex: the end of the last read, for a ■ error line split between reads
         self.codex_hooks = False  # Codex with Attention's trusted hooks: handled exactly like Claude
         self.last_turn = None  # a turn's end can arrive twice on Codex (hook and notify): count it once
         self.process, self.master = process, master
@@ -491,9 +492,13 @@ class TerminalManager:
         return " ".join(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b.", " ", text).split())[-800:]
 
     def _observe(self, terminal, chunk: bytes):
-        if getattr(terminal, "tool", "claude") == "codex" and not terminal.idle:
-            # Codex has no "turn failed" hook: its errors appear as a ■ line, e.g. "■ unexpected status 401 …".
-            error = CODEX_ERROR.search(chunk.decode("utf-8", "replace"))
+        if getattr(terminal, "tool", "claude") == "codex":
+            # Codex has no "turn failed" hook: its errors appear as a ■ line, e.g. "■ unexpected status 401 …". The line
+            # can be split between two reads (even inside ■'s bytes), so the end of the previous read is searched too.
+            # Nothing is kept once an error was found or between turns, so one error line is reported once.
+            recent = bytes(getattr(terminal, "error_tail", b"")) + chunk
+            error = CODEX_ERROR.search(recent.decode("utf-8", "replace")) if not terminal.idle else None
+            terminal.error_tail = b"" if error or terminal.idle else recent[-600:]   # idle output never counts
             if error:
                 self._turn_failed(terminal, error.group(0))
         if getattr(terminal, "tool", "claude") == "codex":

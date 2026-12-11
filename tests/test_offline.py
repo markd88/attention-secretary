@@ -67,8 +67,10 @@ def office(case):
 
 
 def availability(client):
-    """What the window shows and gates input on: the Host's own online/offline verdict."""
-    return client.get("/v1/status").json()["service"]["availability"]
+    """The Host's own online/offline verdict, as the diagnostic log records it (the window no longer shows it)."""
+    app = client.app
+    return app.state.host.availability.state(app.state.host.adapter.profile is not None,
+                                             bool(app.state.model_execution_enabled))
 
 
 def queue_message(host, text="hello"):

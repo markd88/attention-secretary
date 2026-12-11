@@ -76,8 +76,8 @@ def test_offline_service_says_so_and_accepted_input_survives_restart(case):
     from attention.runtime.store import RuntimeStore
     daemon, process, data = start_service(case)
     # Claude Code is found the way the Terminal finds it, but model work was not enabled for this service.
-    offline = service_request(data, "/v1/status")["service"]["availability"]
-    assert offline["online"] is False and offline["reason"] in {"disabled", "unconfigured"}
+    secretary = service_request(data, "/v1/status")["service"]["secretary"]
+    assert secretary["state"] == "attention" and secretary["reason"] == "not_started"
     end_service(daemon, process, case.paths)
     store = RuntimeStore(case.paths.database_path(), SystemClock())
     store.migrate()

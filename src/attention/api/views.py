@@ -39,4 +39,4 @@ class ViewService:
         return {"goals": goals, "decisions": decisions, "runs": runs, "work_blocks": blocks,
                 "messages": messages, "artifacts": artifacts, "deliveries": deliveries,
                 "settings": json.loads(settings[0]) if settings else {},
-                "service": {"state": state, "live_engine_verified": False}}
+                "service": {"state": state}}

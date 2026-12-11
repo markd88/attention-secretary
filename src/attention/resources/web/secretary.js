@@ -50,7 +50,6 @@
     root.dataset.text = value || ""; root.hidden = !value; root.className = value ? "notice-" + kind : "";
     if(!value) { root.replaceChildren(); return; }
     const text = node("span", value, "notice-text");
-    if(kind === "state") { root.replaceChildren(text); return; }
     const close = node("button", "×", "notice-close"); close.type = "button"; close.setAttribute("aria-label", t("关闭"));
     close.addEventListener("click", () => announce(""));
     root.replaceChildren(text, close);
@@ -820,8 +819,6 @@
     document.querySelector('[data-page="terminal"]').textContent = name;
     if(document.activeElement !== $("secretary-name") && !$("secretary-name").dataset.edited) $("secretary-name").value = name;
   }
-  // The secretary hit something only the user can sort out (signed out, quota, model, policy, or it keeps exiting).
-  // Attention doesn't diagnose it: the tool explains itself in the secretary's terminal, so the banner leads there.
   // The secretary's badge: working or resting, or (yellow, a button) something that needs the user. Attention
   // only starts the AI tool; sign-in, quota and the like the tool says itself in the secretary's terminal.
   const BADGE_TEXT = {working:"{name}工作中", resting:"{name}休息中", not_started:"{name}没能启动", not_replying:"{name}最近没能回复",

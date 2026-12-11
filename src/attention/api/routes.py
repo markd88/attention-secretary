@@ -148,20 +148,9 @@ def create_app(host, paths, settings) -> FastAPI:
         try:
             result = views.snapshot()
             result["notifications"] = delivery.pending()
-            configured = getattr(host.adapter,"profile",None) is not None
             from attention.lifecycle import stopped,stop_state
             work_stopped=stopped(host)
             result["service"].update(work_stopped=work_stopped,stop_confirmed=stop_state(host).get("confirmed",False))
-            enabled = bool(getattr(app.state,"model_execution_enabled",False)) and not work_stopped
-            verified = False
-            if configured and enabled:
-                boot_started = getattr(app.state,"model_configured_at",
-                                       getattr(app.state,"boot_started_at",host.clock.now().isoformat()))
-                with host.store.transaction() as connection:
-                    verified = connection.execute("SELECT 1 FROM inbox_events e JOIN runs r ON e.run_id=r.run_id WHERE e.kind='agent.initialized' AND r.started_at>=? AND r.state IN ('succeeded','waiting_user','waiting_workers') LIMIT 1",(boot_started,)).fetchone() is not None
-            result["service"].update({"model_state":"unconfigured" if not configured else "disabled" if not enabled else "ready" if verified else "unverified",
-                                     "model_execution_enabled":enabled,"live_engine_verified":verified,
-                                     "availability":availability(), "activity":activity()})
             # For the desktop pet: things waiting on the user (pending decisions, results to accept) and how many
             # items the user has accepted so far (it celebrates when this grows).
             # Whether the user's Claude can run the secretary; when not, the reason and the fix (shown in the window).
@@ -186,15 +175,6 @@ def create_app(host, paths, settings) -> FastAPI:
                                      pending_decision_count=actions["decision_count"],
                                      results_to_review_count=actions["result_count"],
                                      completed_count=stages.get("completed", 0))
-            if configured and enabled:
-                with host.store.transaction() as connection:
-                    loop_error = connection.execute("SELECT 1 FROM settings WHERE key='host_loop_error'").fetchone()
-                    last = connection.execute(
-                        "SELECT state FROM runs WHERE role='main' AND started_at>=? ORDER BY rowid DESC LIMIT 1",
-                        (boot_started,),
-                    ).fetchone()
-                if loop_error or (last and last["state"] in {"failed", "timed_out"}):
-                    result["service"].update(model_state="error", reason="host_loop_error" if loop_error else "last_run_failed")
             return result
         except (OSError, ValueError) as error:
             raise HTTPException(503, "Business/runtime state unavailable") from error
@@ -211,24 +191,6 @@ def create_app(host, paths, settings) -> FastAPI:
         except (OSError, ValueError) as error:
             raise HTTPException(409, "Artifact integrity check failed") from error
         return PlainTextResponse(item.path.read_text(encoding="utf-8"), headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"})
-
-    def availability():
-        configured = getattr(host.adapter, "profile", None) is not None
-        from attention.lifecycle import stopped
-        enabled = bool(getattr(app.state, "model_execution_enabled", False)) and not stopped(host)
-        checker = getattr(host, "availability", None)
-        if checker is None:
-            return None
-        return checker.state(configured, enabled)
-
-    def activity():
-        """Working only while an agent is actually mid-turn; a resident idle terminal is resting."""
-        terminals = getattr(host, "terminals", None)
-        if terminals is not None and terminals.available():
-            return "working" if any(t["open"] and not t["idle"] for t in terminals.listing()) else "resting"
-        with host.store.transaction() as connection:
-            busy = connection.execute("SELECT 1 FROM runs WHERE state IN ('queued','running') LIMIT 1").fetchone()
-        return "working" if busy else "resting"
 
     @app.post("/v1/decisions/{decision_id}/resolve")
     async def decide(decision_id: str, body: DecisionAnswer, request: Request):

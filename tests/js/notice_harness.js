@@ -1,5 +1,4 @@
-// The window's notices: what a click did goes away by itself (success 4 s, error 8 s) and can be closed; a state
-// notice stays until the state changes.
+// The window's notices: what a click did goes away by itself (success 4 s, error 8 s) and can be closed.
 const fs=require('fs'),assert=require('assert');
 const source=fs.readFileSync(process.argv[2],'utf8');
 const start=source.indexOf('  let noticeTimer = null;');
@@ -13,6 +12,4 @@ assert.equal(root.className,'notice-error'); assert(root.children.some(c=>c.clas
 assert.equal(timers.at(-1).ms,8000); timers.at(-1).f(); assert.equal(root.hidden,true,'an error goes away by itself');
 announce('已删除','success'); assert.equal(timers.at(-1).ms,4000);
 root.children.find(c=>c.className==='notice-close').onclick(); assert.equal(root.hidden,true,'× closes it at once');
-const before=timers.length; announce('工作已暂停','state');
-assert.equal(root.className,'notice-state'); assert.equal(timers.length,before,'a state stays'); assert(!root.children.some(c=>c.className==='notice-close'));
-console.log('notices: clicks fade (4 s / 8 s) and close with ×; states stay');
+console.log('notices: clicks fade (4 s / 8 s) and close with ×');

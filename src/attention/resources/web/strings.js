@@ -188,7 +188,6 @@ window.ATTENTION_STRINGS = {
     "秘书第一次启动要多等一会儿": "The secretary takes a little longer the first time",
     "没找到 {tool}": "{tool} not found",
     "{tool} 版本太旧": "{tool} is too old",
-    "去看看": "Take a look",
     "先看看": "Look around first",
     "需要你确认一次": "One confirmation needed",
     "准备好了": "All set",
@@ -276,7 +275,7 @@ window.ATTENTION_STRINGS = {
     // task details: one session per task
     "在秘书里更新": "Update in Secretary",
     "关于「{title}」：": "About \"{title}\": ",
-    "去推进": "Work on it", "去看看": "Take a look", "反馈": "Feedback",
+    "去推进": "Work on it", "反馈": "Feedback",
     "秘书排队调研": "Queued for research", "秘书调研中": "Secretary researching",
     "秘书准备调研这件事（排第 {n} 个）": "The secretary will research this (number {n} in line)",
     "秘书正在自己调研这件事（{time} 开始）": "The secretary is researching this on its own (since {time})",

@@ -1,4 +1,4 @@
-"""Whether the secretary can actually think right now. Offline is reported honestly, never faked."""
+"""Whether the secretary can actually think right now: gates handing it work, and (state) the diagnostic log."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -10,7 +10,7 @@ NETWORK_OK_RECHECK = 30
 NETWORK_RETRY_START, NETWORK_RETRY_CAP = 5, 300
 MODEL_RETRY_START, MODEL_RETRY_CAP = 60, 1800
 DEFAULT_TARGET = ("api.anthropic.com", 443)
-SHOW_OFFLINE_AFTER = 60   # awake seconds of failing checks before the window says so: a false badge looks like a bug
+SHOW_OFFLINE_AFTER = 60   # awake seconds of failing checks before the diagnostic log calls it offline
 SLEPT_AFTER = 30          # the wall clock ran this far ahead of awake time: the Mac slept
 
 
