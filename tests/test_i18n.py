@@ -28,6 +28,29 @@ def test_every_window_string_has_english():
     assert wrong == [], "Placeholders differ: " + " | ".join(wrong)
 
 
+# Text the window shows but doesn't contain: it comes from the Host (ToolUnavailable in goals/secretary.py, one per tool).
+FROM_THE_HOST = {
+    "这个任务原来是用 Claude Code 做的，但现在 Claude Code 用不了（找不到命令，或运行出错）。",
+    "这个任务原来是用 Codex 做的，但现在 Codex 用不了（找不到命令，或运行出错）。",
+}
+
+
+def test_every_english_window_string_is_still_used_and_listed_once():
+    text = (ROOT / "src/attention/resources/web/strings.js").read_text(encoding="utf-8").split("en: {", 1)[1]
+    keys = [key.replace('\\"', '"') for key, _ in re.findall(r'"((?:[^"\\]|\\.)*)"\s*:\s*"((?:[^"\\]|\\.)*)"', text)]
+    twice = sorted({key for key in keys if keys.count(key) > 1})
+    assert twice == [], "Listed twice: " + " | ".join(twice)
+    web = ROOT / "src/attention/resources/web"
+    script, page = (web / "secretary.js").read_text(encoding="utf-8"), (web / "secretary.html").read_text(encoding="utf-8")
+    # A whole string literal in the script, or a whole text or attribute value in the page (not part of a longer one).
+    page_texts = {part.strip() for part in re.split(r'[<>"]', page)}
+    used = lambda key: any(q + key + q in script for q in "\"'`") or key in page_texts
+    unused = sorted(key for key in keys if not used(key) and key not in FROM_THE_HOST)
+    assert unused == [], "No longer shown anywhere: " + " | ".join(unused)
+    host = (ROOT / "src/attention/goals/secretary.py").read_text(encoding="utf-8")
+    assert "但现在 {names[tool]} 用不了（找不到命令，或运行出错）。" in host   # FROM_THE_HOST still matches its source
+
+
 def test_every_host_string_has_english():
     from attention import i18n
     sources = [ROOT / "src/attention/agents/preflight.py", ROOT / "src/attention/secretary_kit.py", ROOT / "src/attention/goals/secretary.py",
