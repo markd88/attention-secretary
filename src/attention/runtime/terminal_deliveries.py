@@ -113,7 +113,7 @@ class TerminalDeliveries:
         return routine
 
     def _drop_routine(self, connection, event_ids):
-        """Mark routine checks done (the next one comes within 30 minutes); return the events that still matter."""
+        """Mark routine checks done (the next one comes at its next slot); return the events that still matter."""
         routine = self._routine(connection, event_ids)
         for event_id in routine:
             connection.execute("UPDATE inbox_events SET state='processed',processed_at=?,claimed_by=NULL WHERE event_id=? AND state!='processed'",

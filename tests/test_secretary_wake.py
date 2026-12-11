@@ -1,4 +1,4 @@
-"""The Host wakes the single secretary every 30 minutes, never twice at once."""
+"""The Host wakes the single secretary for routine checks (here on the old 30-minute timer), never twice at once."""
 import asyncio
 from datetime import timedelta
 import json
@@ -46,6 +46,9 @@ class GatedModel:
 @pytest.fixture
 def office(case):
     host = build_host(case.paths, RuntimeSettings())
+    # These tests drive the wall clock forward; the old 30-minute timer keeps them independent of the time of day.
+    from attention.inspection_schedule import ScheduleConfig
+    host.inspection_schedule.configure(ScheduleConfig(mode="ordinary"))
     clock = Later()
     host.clock = host.timers.clock = host.supervisor.clock = host.supervisor.quota.clock = clock
     model = GatedModel(host)

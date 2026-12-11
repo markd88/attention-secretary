@@ -64,7 +64,7 @@ def _event_text(events) -> str:
     for index, event in enumerate(events, 1):
         payload = event.payload or {}
         if event.source == "timer" and payload.get("purpose") == PERIODIC_PURPOSE:
-            body = "30 分钟定时巡检"
+            body = "定时巡检"
         elif event.kind == "secretary.handoff":
             body = ("工具已切换。只读交接：用 get_overview 核对事项、待拍板和待看结果，"
                     "用 get_execution 读取进行中任务最近的回报。不要改事项、重排今日列表、联系执行者或派新任务。"

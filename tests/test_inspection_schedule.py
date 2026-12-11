@@ -43,7 +43,7 @@ def test_ordinary_legacy_timer_preserved_and_mode_switch_no_user_loss(case):
     schedule=InspectionSchedule(host.store,host.clock)
     from attention.goals.secretary import PERIODIC_KEY
     try:
-        assert schedule.config().mode=="ordinary"
+        schedule.configure(ScheduleConfig(mode="ordinary",timezone="UTC"))   # the daytime schedule is the default now
         with host.store.transaction() as db:assert db.execute("SELECT state FROM timers WHERE dedupe_key=?",(PERIODIC_KEY,)).fetchone()[0]=="pending"
         source=Inbox(host.store).receive_user_message("synthetic user",ActorContext(kind="user",actor_id="ui"))
         schedule.configure(ScheduleConfig(mode="saver",timezone="UTC"))
@@ -101,3 +101,45 @@ def test_offline_loop_keeps_saver_clock_and_night_suppression(case):
 @pytest.mark.parametrize("fields",[{"timezone":"no/such"},{"mode":"auto"},{"day_start":"22:00","day_end":"08:00"},{"interval_hours":0},{"morning_time":"23:00"}])
 def test_invalid_schedule_rejected(fields):
     with pytest.raises(ValueError):ScheduleConfig(**fields)
+
+
+def test_by_default_routine_checks_run_in_the_daytime_only(store):
+    """User 2026-12-10: a check every 30 minutes, night included, is too often (about 40 a day, mostly "nothing needs
+    you"). By default: 09:00, then every 3 hours until 22:00 (09, 12, 15, 18, 21), none at night."""
+    config = ScheduleConfig()
+    assert (config.mode, config.morning_time, config.interval_hours, config.day_start, config.day_end) == (
+        "saver", "09:00", 3, "08:00", "22:00")
+    clock = FakeClock(datetime(2026, 12, 10, 0, 0, tzinfo=ZoneInfo("America/Los_Angeles")))
+    schedule = InspectionSchedule(store, clock)
+    schedule.configure(ScheduleConfig(timezone="America/Los_Angeles"))
+    fired = []
+    for _ in range(24 * 6):   # a whole day, looked at every 10 minutes like the Host's loop
+        if schedule.enqueue_due():
+            fired.append(clock.now().astimezone(ZoneInfo("America/Los_Angeles")).strftime("%H:%M"))
+        clock.advance(600)
+    assert fired == ["09:00", "12:00", "15:00", "18:00", "21:00"]
+
+
+def test_a_fresh_or_upgraded_host_drops_the_30_minute_timer(case):
+    host = build_host(case.paths, RuntimeSettings())
+    from attention.goals.secretary import PERIODIC_KEY
+    try:
+        with host.store.transaction() as db:
+            assert db.execute("SELECT state FROM timers WHERE dedupe_key=?", (PERIODIC_KEY,)).fetchone()[0] == "cancelled"
+    finally:
+        host.store.close()
+
+
+def test_starting_in_the_daytime_waits_for_the_next_slot(store):
+    """A new install, or the first start after this became the default, doesn't check the moment it starts."""
+    zone = ZoneInfo("America/Los_Angeles")
+    clock = FakeClock(datetime(2026, 12, 10, 10, 30, tzinfo=zone))
+    store_config = InspectionSchedule(store, clock)
+    store_config.configure(ScheduleConfig(timezone="America/Los_Angeles"))
+    InspectionSchedule(store, clock).reconcile()            # what the Host does when it starts
+    assert store_config.enqueue_due() == []
+    clock.advance(90 * 60)                                   # 12:00
+    assert len(store_config.enqueue_due()) == 1
+    InspectionSchedule(store, clock).reconcile()            # later starts change nothing
+    clock.advance(3 * 3600)                                  # 15:00
+    assert len(store_config.enqueue_due()) == 1

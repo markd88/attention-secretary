@@ -61,6 +61,9 @@ def office(case, tmp_path):
     script.chmod(0o700)
     profile = ConnectionProfile(profile_id="p1", cli_path=script, model=None, host_env={})
     host = build_host(case.paths, RuntimeSettings(), profile)
+    # Tests here set off a routine check by moving the clock 31 minutes: the old 30-minute timer, whatever the hour.
+    from attention.inspection_schedule import ScheduleConfig
+    host.inspection_schedule.configure(ScheduleConfig(mode="ordinary"))
     clock = Later()
     host.clock = host.timers.clock = host.supervisor.clock = host.supervisor.quota.clock = host.availability.clock = clock
     host.terminals.startup_grace = 0

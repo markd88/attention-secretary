@@ -12,7 +12,9 @@ from attention.runtime.store import encode
 
 class ScheduleConfig(BaseModel):
     model_config=ConfigDict(extra="forbid",frozen=True)
-    mode:Literal["ordinary","saver"]="ordinary"
+    # User 2026-12-10: every 30 minutes around the clock was too often. Daytime only by default: morning_time, then
+    # every interval_hours until day_end. "ordinary" (the old 30-minute timer) is kept for tests and older data.
+    mode:Literal["ordinary","saver"]="saver"
     timezone:str|None=None
     day_start:str=Field(default="08:00",pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     day_end:str=Field(default="22:00",pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -51,19 +53,35 @@ class InspectionSchedule:
     def reconcile(self):
         if self.config().mode=="saver":
             from attention.goals.secretary import PERIODIC_KEY
-            with self.store.transaction() as db:db.execute("UPDATE timers SET state='cancelled' WHERE dedupe_key=?",(PERIODIC_KEY,))
+            with self.store.transaction() as db:
+                db.execute("UPDATE timers SET state='cancelled' WHERE dedupe_key=?",(PERIODIC_KEY,))
+                # A new install, or the first start after the daytime schedule became the default: count the slot we are
+                # in as done, so the first check comes at the next slot instead of the moment Attention starts.
+                if db.execute("SELECT 1 FROM settings WHERE key='inspection_last_slot'").fetchone() is None:
+                    key=self._slot_key(self.config())
+                    if key:db.execute("INSERT INTO settings VALUES ('inspection_last_slot',?)",(encode({"key":key,"fired_at":self.clock.now().isoformat()}),))
+
+    def _zone(self,config):
+        if config.timezone:return ZoneInfo(config.timezone)
+        from pathlib import Path
+        resolved=str(Path('/etc/localtime').resolve())
+        name=resolved.split('zoneinfo/',1)[1] if 'zoneinfo/' in resolved else None
+        return ZoneInfo(name) if name else self.clock.now().astimezone().tzinfo
+
+    def _slot_key(self,config):
+        """The daytime slot now falls in, or None outside the daytime (night, or before the morning check)."""
+        local=self.clock.now().astimezone(self._zone(config))
+        if not config.day_start<=local.strftime("%H:%M")<config.day_end:return None
+        hour,minute=map(int,config.morning_time.split(":"))
+        first=datetime(local.year,local.month,local.day,hour,minute,tzinfo=local.tzinfo)
+        if local<first:return None
+        elapsed=(local.replace(tzinfo=None)-first.replace(tzinfo=None)).total_seconds()
+        return f"{config.timezone}:{local.date()}:{config.morning_time}:{int(elapsed//(config.interval_hours*3600))}"
 
     def enqueue_due(self):
         config=self.config()
         if config.mode!="saver":return []
-        if config.timezone:
-            zone=ZoneInfo(config.timezone)
-        else:
-            from pathlib import Path
-            resolved=str(Path('/etc/localtime').resolve())
-            name=resolved.split('zoneinfo/',1)[1] if 'zoneinfo/' in resolved else None
-            zone=ZoneInfo(name) if name else self.clock.now().astimezone().tzinfo
-        local=self.clock.now().astimezone(zone)
+        local=self.clock.now().astimezone(self._zone(config))
         clock=local.strftime("%H:%M")
         if not config.day_start<=clock<config.day_end:
             from attention.goals.secretary import PERIODIC_PURPOSE

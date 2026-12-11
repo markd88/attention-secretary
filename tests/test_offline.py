@@ -135,6 +135,8 @@ def test_model_failure_backs_off_then_reopens(office):
 
 def test_offline_host_starts_no_model_runs_but_keeps_time(office):
     host, app, client, clock, model, probes = office
+    from attention.inspection_schedule import ScheduleConfig
+    host.inspection_schedule.configure(ScheduleConfig(mode="ordinary"))   # a timer that fires regardless of the hour
     host.availability_reachable = False
     Inbox(host.store).receive_user_message("accepted while online", ActorContext(kind="user", actor_id="ui"))
     for minutes in (31, 62, 93):
