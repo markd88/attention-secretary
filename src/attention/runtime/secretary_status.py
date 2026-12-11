@@ -17,6 +17,7 @@ import time
 
 NOT_STARTED_AFTER = 90   # awake seconds the secretary's terminal may be missing (a restart takes well under this)
 OWED_LIMIT = 900         # awake seconds something may stay owed with the secretary idle (enough for several retries)
+DRAFT_STALE = 900        # seconds a draft may sit untouched and still pause the clock (it still holds Host messages out)
 
 
 def awake(host) -> float:
@@ -30,7 +31,10 @@ def _paused(host) -> bool:
     if terminal is None:
         return False
     mid_turn = bool(getattr(terminal, "prompted", False)) and not terminal.idle
-    draft = bool(getattr(terminal, "user_draft_pending", False))
+    # The user's unsent draft is their doing and on screen; but one untouched for long may be one the Host wrongly
+    # thinks is there, and must not hide a stuck secretary for good.
+    draft = (bool(getattr(terminal, "user_draft_pending", False))
+             and time.time() - getattr(terminal, "last_user_input", 0.0) < DRAFT_STALE)
     return mid_turn or draft
 
 

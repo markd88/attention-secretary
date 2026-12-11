@@ -234,3 +234,20 @@ def test_codex_first_host_can_switch_to_a_later_desktop_claude(case, tmp_path, m
     finally:
         host.terminals.close_now()
         host.store.close()
+
+
+def test_every_usual_way_of_emptying_the_input_box_clears_the_draft(office):
+    """Missed ones left a draft that held Host messages back and paused the badge's clock for good."""
+    host, _ = office
+    terminal = ready(host)
+    for typed, cleared in [(b"hello", b"\x1b\x1b"),                 # Esc Esc (Claude clears its input)
+                           (b"hello world", b"\x17\x17"),           # Ctrl-W twice, a word each
+                           (b"hello world", b"\x1b\x7f\x1b\x7f"),   # Option-Backspace twice
+                           (b"hi", b"\x7f\x7f")]:
+        host.terminals.write(USER, SECRETARY, typed)
+        assert terminal.user_draft_pending
+        host.terminals.write(USER, SECRETARY, cleared)
+        assert not terminal.user_draft_pending and terminal.draft == "", (typed, cleared, terminal.draft)
+    host.terminals.write(USER, SECRETARY, b"hello world\x17")
+    assert terminal.draft == "hello "                                # one word gone, the rest still a draft
+    host.terminals.write(USER, SECRETARY, b"\x15")

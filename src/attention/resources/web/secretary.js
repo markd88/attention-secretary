@@ -110,10 +110,11 @@
     if(known && known[2] && typeof refresh === "function") { signatures.clear(); refresh(); }
     return known ? t(known[1]) : t("没能完成，请再试一次。如果一直不行，重新打开 Attention。");
   }
-  async function api(path, body) {
+  async function api(path, body, timeout) {
     if(!capability) throw new Error(t("请从 Mac 应用打开工作窗口，建立本地连接。"));
     const response = await fetch(path,{
       method:body === undefined ? "GET" : "POST", cache:"no-store",
+      ...(timeout ? {signal:AbortSignal.timeout(timeout)} : {}),
       headers:{Authorization:`Bearer ${capability}`,...(body === undefined ? {} : {"Content-Type":"application/json"})},
       ...(body === undefined ? {} : {body:JSON.stringify(body)})
     });
@@ -126,7 +127,7 @@
     }
     return response;
   }
-  const json = async (path, body) => (await api(path,body)).json();
+  const json = async (path, body, timeout) => (await api(path,body,timeout)).json();
   function showPage(name) {
     if(!["today","terminal","work","done","settings","about"].includes(name)) name = "today";
     selectedPage = name;
@@ -852,19 +853,26 @@
     return true;
   }
   function connectionBack() { lostSince = null; }
+  // The Host itself is out of reach: no answer (refused, timed out) or a server error. A page-level refusal (4xx) is not.
+  const hostUnreachable = error => !error.status || error.status >= 500;
   // ---- end of losing the Host
   async function refresh() {
     if(refreshing) return;
     refreshing = true;
-    let data;
-    try { data = await Promise.all([json("/v1/status"),json("/v1/secretary")]); }
-    catch(error) {
+    // /v1/status says whether the Host is there (the menu bar asks the same); a failed /v1/secretary is only this page's.
+    const [statusResult, officeResult] = await Promise.allSettled([json("/v1/status",undefined,8000),json("/v1/secretary",undefined,8000)]);
+    if(statusResult.status === "rejected" || officeResult.status === "rejected") {
       fresh = false; document.querySelectorAll("[data-write]").forEach(el => el.disabled = true);
-      connectionLost(); refreshing = false; return;
+    }
+    if(statusResult.status === "rejected") {
+      const error = statusResult.reason;
+      if(hostUnreachable(error)) connectionLost(); else { connectionBack(); announce(error.message); }
+      refreshing = false; return;
     }
     connectionBack();
+    if(officeResult.status === "rejected") { announce(officeResult.reason.message); refreshing = false; return; }
     try {
-      [status,office] = data;
+      [status,office] = [statusResult.value, officeResult.value];
       fresh = true;
       if(status.service.language && status.service.language !== lang) applyLanguage(status.service.language);  // changed elsewhere
       render();

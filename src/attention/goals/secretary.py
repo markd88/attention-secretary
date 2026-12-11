@@ -483,7 +483,10 @@ class SecretaryCoordinator:
         if self.secretary_failed_unhandled:
             return True
         tool = self._secretary_tool()
+        blocked = self._blocked_inputs()
         for event in self.store.pending():
+            if event.event_id in blocked:
+                continue   # waiting on the user's decision, not on the secretary
             if event.source in {"user", "timer"} or (event.source == "host" and event.kind in SECRETARY_HOST_EVENTS):
                 return True
             if event.source == "host" and event.kind == "secretary.handoff" and event.payload.get("tool") == tool:
@@ -1737,20 +1740,27 @@ class SecretaryCoordinator:
                 (stamp,),
             )
 
-    async def _advance(self, events):
-        actionable, ignored = [], []
+    def _blocked_inputs(self) -> set:
+        """Inputs not to hand the secretary now: ones a pending run-failure decision is about, ones already handed over
+        whose delivery is uncertain."""
+        blocked = set()
         with self.store.transaction() as connection:
-            blocked_inputs = set()
             for row in connection.execute(
                 "SELECT proposal_json FROM decisions WHERE state='pending' AND goal_id='__office__'"
             ):
                 proposal = json.loads(row[0])
                 if proposal.get("kind") == "run_failure":
-                    blocked_inputs.update(proposal.get("input_event_ids", []))
+                    blocked.update(proposal.get("input_event_ids", []))
             for row in connection.execute("SELECT value_json FROM settings WHERE key LIKE 'terminal_delivery:%'"):
                 delivery = json.loads(row[0])
                 if delivery.get("phase") == "uncertain":
-                    blocked_inputs.update(delivery.get("event_ids", []))
+                    blocked.update(delivery.get("event_ids", []))
+        return blocked
+
+    async def _advance(self, events):
+        actionable, ignored = [], []
+        blocked_inputs = self._blocked_inputs()
+        with self.store.transaction() as connection:
             main_running = connection.execute(
                 "SELECT 1 FROM runs WHERE role='main' AND state IN ('queued','running')"
             ).fetchone() is not None

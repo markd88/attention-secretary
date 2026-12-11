@@ -48,6 +48,11 @@ SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn
 _NOT_TYPED = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO.|\x1b")
 _PASTE = re.compile(rb"\x1b\[200~(.*?)\x1b\[201~", re.S)
 _HISTORY = re.compile(rb"\x1b\[[AB]|\x1bO[AB]")
+# Keys that empty part or all of the input box, read before escape sequences are stripped: Esc Esc (Claude Code clears
+# its input), Option-Backspace (delete a word, like Ctrl-W). Ambiguous ones (Ctrl-K, forward delete, which depend on
+# where the cursor is) aren't guessed: a draft wrongly thought gone would get a Host message typed into it.
+_CLEAR_INPUT, _DELETE_WORD = b"\x1d", b"\x17"
+_EDIT_KEYS = re.compile(rb"\x1b\x1b|\x1b\x7f")
 # Not typing: what the terminal sends by itself (focus in/out, device attributes, cursor position, mode reports,
 # colour (OSC) replies, its version (DCS), window size reports) and mouse reports (scrolling, clicking, moving).
 _TERMINAL_REPLIES = re.compile(rb"(?:\x1b\[[IO]|\x1b\[[?>][0-9;]*c|\x1b\[[0-9]+;[0-9]+R|\x1b\[\??[0-9]+;[0-9]+\$y"
@@ -61,6 +66,8 @@ def _track_draft(terminal, data: bytes) -> None:
     cleared). Text recalled with Up/Down counts as a draft until Enter, Ctrl-C or Ctrl-U."""
     pasted = _PASTE.sub(lambda m: m.group(1).replace(b"\r", b" ").replace(b"\n", b" "), data)
     draft = getattr(terminal, "draft", "") or ("\x00" if _HISTORY.search(pasted) else "")
+    clear = _CLEAR_INPUT if getattr(terminal, "tool", "claude") == "claude" else b""
+    pasted = _EDIT_KEYS.sub(lambda m: clear if m.group(0) == b"\x1b\x1b" else _DELETE_WORD, pasted)
     for ch in _NOT_TYPED.sub(b"", pasted).decode("utf-8", "replace"):
         if ch in "\r\n":
             if draft.strip():
@@ -68,8 +75,11 @@ def _track_draft(terminal, data: bytes) -> None:
             draft = ""
         elif ch in "\x7f\b":
             draft = draft[:-1]
-        elif ch in "\x03\x15":   # Ctrl-C, Ctrl-U
+        elif ch in "\x03\x15\x1d":   # Ctrl-C, Ctrl-U, Esc Esc
             draft = ""
+        elif ch == "\x17":         # Ctrl-W, Option-Backspace: the last word and the spaces after it
+            draft = draft.rstrip(" ")
+            draft = draft[:len(draft) - len(draft.split(" ")[-1])]
         elif ch >= " ":
             draft += ch
     terminal.draft = draft[-2000:]

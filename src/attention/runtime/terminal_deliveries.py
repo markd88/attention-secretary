@@ -74,7 +74,7 @@ class TerminalDeliveries:
                     connection.execute("UPDATE inbox_events SET state='pending',claimed_by=NULL WHERE event_id=? AND state='claimed' AND claimed_by=?", (event_id, value["run_id"]))
                 connection.execute("DELETE FROM settings WHERE key=?", (PREFIX + ident,))
             return
-        self._uncertain(value)
+        self._uncertain(value, check_again=True)
 
     def _receipt_complete(self, value):
         """Read only this run's private local log; bounded and never a model-selected path."""
@@ -120,14 +120,28 @@ class TerminalDeliveries:
                                (self.store.clock.now().isoformat(), event_id))
         return [event_id for event_id in event_ids if event_id not in routine]
 
-    def _uncertain(self, value):
+    def _uncertain(self, value, check_again=False):
         """It's unknown whether the secretary saw these. Never replay them blindly and never ask the user: routine
-        checks are dropped, and for the rest the secretary gets a notice to check its records and finish what's undone."""
+        checks are dropped, and for the rest the secretary gets a notice to check its records and finish what's undone.
+        check_again (the turn failed): a dropped check is followed by one fresh check, which waits out the terminal's
+        retry pause like anything else, so a service that recovered is seen to work within minutes."""
         with self.store.transaction() as connection:
+            routine = self._routine(connection, value["event_ids"])
             remaining = self._drop_routine(connection, value["event_ids"])
             if remaining:
                 self._notify_secretary(connection, value["id"], remaining)
+            elif routine and check_again:
+                self._check_again(connection, routine[-1])
             connection.execute("DELETE FROM settings WHERE key=?", (PREFIX + value["id"],))
+
+    def _check_again(self, connection, event_id):
+        from uuid import uuid4 as _uuid
+        from attention.contracts import ActorContext, RuntimeEvent
+        row = connection.execute("SELECT payload_json,goal_id FROM inbox_events WHERE event_id=?", (event_id,)).fetchone()
+        ident = str(_uuid())
+        self.store.ingest(RuntimeEvent(event_id=ident, source="timer", source_key="check-again:" + ident, kind="timer.due",
+                                       goal_id=row[1], payload=json.loads(row[0] or "{}"), created_at=self.store.clock.now()),
+                          ActorContext(kind="host", actor_id="terminal-deliveries"))
 
     def _notify_secretary(self, connection, delivery_id, event_ids):
         from datetime import datetime

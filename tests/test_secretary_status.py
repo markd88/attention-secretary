@@ -15,6 +15,9 @@ Scenario table agreed with the user (2026-12-10), row → test:
  a long task (mid-turn) → working, the clock paused: test_a_long_turn_pauses_the_clock
  the user's unsent draft → the clock paused: test_the_users_draft_pauses_the_clock
  only routine checks, each failing → not_replying: test_routine_checks_that_keep_failing_show_too
+ a routine check failing once, then fine → nothing: test_a_routine_check_failing_once_is_tried_again_and_clears
+ a draft left alone 15+ minutes no longer pauses the clock: test_a_draft_left_alone_long_stops_pausing_the_clock
+ an input blocked behind a pending decision isn't owed: test_inputs_waiting_on_a_user_decision_are_not_owed
  what an error says never decides it: test_what_a_failure_says_never_decides_it
  a night asleep doesn't count: test_time_asleep_never_counts
  tool missing/old → not_started: test_a_tool_that_cannot_start_needs_the_user
@@ -292,6 +295,7 @@ def test_the_users_draft_pauses_the_clock(office):
     awake = awake_clock(host)
     terminal = ready_secretary(host)
     terminal.user_draft_pending, terminal.draft = True, "明天记得"   # typed in the secretary's terminal, not sent
+    terminal.last_user_input = time.time()
     step(host)
     Inbox(host.store).receive_user_message("明天提醒我交房租", USER)
     for _ in range(6):
@@ -340,3 +344,58 @@ def test_time_asleep_never_counts(office):
     clock.offset += timedelta(hours=9)                      # a night asleep: no awake time passed
     step(host)
     assert shown(host)["state"] == "resting"
+
+
+def routine_check(host, clock, ident):
+    from attention.goals.secretary import PERIODIC_PURPOSE
+    from attention.contracts import ActorContext, RuntimeEvent
+    host.store.ingest(RuntimeEvent(event_id=ident, source="timer", source_key=ident, kind="timer.due", goal_id="__office__",
+                                   payload={"purpose": PERIODIC_PURPOSE}, created_at=clock.now()),
+                      ActorContext(kind="host", actor_id="scheduler"))
+
+
+def test_a_routine_check_failing_once_is_tried_again_and_clears(office):
+    """A failed routine check isn't replayed, but one fresh check goes in once the retry pause is over: a service that
+    recovered clears the badge's clock in about a minute instead of leaving it to run until the next scheduled check."""
+    host, clock = office
+    awake = awake_clock(host)
+    terminal = ready_secretary(host)
+    original = always_failing(host)
+    routine_check(host, clock, "check-1")
+    fail_once_more(host, terminal)
+    assert host.secretary_owes()
+    host.terminals.inject = original                         # the service is fine again
+    terminal.retry_after = 0
+    step(host)
+    assert wait_for(lambda: terminal.idle and terminal.delivery_id is None and terminal.failures == 0, host)
+    later(host, awake, 20)
+    assert shown(host)["state"] == "resting" and host.owed_secs == 0
+
+
+def test_a_draft_left_alone_long_stops_pausing_the_clock(office):
+    """The draft still keeps Host messages out of the box, but after 15 minutes untouched the badge stops waiting on it:
+    a draft the Host wrongly thinks is there would otherwise hide a stuck secretary for good."""
+    host, clock = office
+    awake = awake_clock(host)
+    terminal = ready_secretary(host)
+    terminal.user_draft_pending, terminal.draft = True, "明天记得"
+    terminal.last_user_input = time.time() - 16 * 60
+    step(host)
+    Inbox(host.store).receive_user_message("明天提醒我交房租", USER)
+    step(host)
+    later(host, awake, 16)
+    assert shown(host) == NOT_REPLYING
+    assert "交房租" not in screen(host)                         # never typed into the draft
+
+
+def test_inputs_waiting_on_a_user_decision_are_not_owed(office):
+    host, clock = office
+    ready_secretary(host)
+    event = Inbox(host.store).receive_user_message("明天提醒我交房租", USER)
+    event_id = event["event_id"] if isinstance(event, dict) else getattr(event, "event_id", event)
+    with host.store.transaction() as connection:
+        connection.execute("INSERT INTO decisions(decision_id,goal_id,question,state,proposal_json,payload_hash,created_at)"
+                           " VALUES (?,?,?,?,?,?,?)",
+                           ("d1", "__office__", "?", "pending", json.dumps({"kind": "run_failure", "input_event_ids": [event_id]}),
+                            "h", clock.now().isoformat()))
+    assert not host.secretary_owes()
