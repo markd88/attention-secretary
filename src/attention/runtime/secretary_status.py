@@ -9,6 +9,8 @@ things need the user:
   sign-in screen, no network, a message that never got in), it isn't getting better by itself. The clock pauses while
   the secretary is mid-turn (it is working) or the user has an unsent draft in its terminal (the user's own doing,
   and visible). It clears when the secretary ends a turn normally with nothing left waiting.
+- waiting_on_you: the secretary stopped mid-turn for the user's answer (a question menu, a permission prompt), as
+  Claude's Notification hook says. Until the user answers it would otherwise look like working for good.
 Time is awake time (it stops while the Mac sleeps), so sleeping never counts.
 """
 from __future__ import annotations
@@ -52,11 +54,12 @@ def account(host):
 
 
 def compute(host, enabled: bool) -> dict:
+    from attention.agents.terminals import SECRETARY
     from attention.lifecycle import stopped
     now = awake(host)
     terminals = getattr(host, "terminals", None)
     working = bool(terminals is not None and terminals.available()
-                   and any(t["open"] and not t["idle"] for t in terminals.listing()))
+                   and any(t["open"] and not t["idle"] and not t.get("waiting_on_user") for t in terminals.listing()))
     resting = {"state": "working" if working else "resting", "reason": None, "target": None}
     if stopped(host):
         return resting   # quitting or updating: work resumes when Attention opens again
@@ -70,6 +73,9 @@ def compute(host, enabled: bool) -> dict:
         return {"state": "attention", "reason": "not_started", "target": "setup"}
     if getattr(host, "_quick_exits", 0) >= 2 or (missing is not None and now - missing >= NOT_STARTED_AFTER):
         return {"state": "attention", "reason": "not_started", "target": "secretary"}
+    secretary = terminals.get(SECRETARY) if terminals is not None else None
+    if secretary is not None and secretary.alive() and getattr(secretary, "waiting_on_user", False):
+        return {"state": "attention", "reason": "waiting_on_you", "target": "secretary"}
     if getattr(host, "owed_secs", 0.0) >= OWED_LIMIT:
         return {"state": "attention", "reason": "not_replying", "target": "secretary"}
     return resting

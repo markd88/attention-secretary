@@ -118,8 +118,10 @@ final class StatusItem: NSObject {
                 if self.workStopped {
                     self.setStatus(stopConfirmed ? L("后台工作已停止，记录仍可查看") : L("Attention 没能停下来，还没退出，再试一次。"),.off);self.setPet(.sleep)
                 } else if self.needsUser {
-                    // The tool can't be started, or the secretary keeps failing to reply: clicking the line goes there.
-                    self.setStatus(reason == "not_started" ? L("秘书没能启动") : L("秘书最近没能回复"), .problem); self.setPet(.attention)
+                    // The tool can't be started, the secretary keeps failing to reply, or it is waiting for the user's
+                    // answer: clicking the line goes there.
+                    let line = reason == "not_started" ? L("秘书没能启动") : reason == "waiting_on_you" ? L("秘书在等你回答") : L("秘书最近没能回复")
+                    self.setStatus(line, .problem); self.setPet(.attention)
                 } else {
                     let working = (secretary["state"] as? String) == "working"
                     // Something waiting on the user outranks work in progress: attention is the point of the pet.

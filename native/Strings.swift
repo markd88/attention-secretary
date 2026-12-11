@@ -66,6 +66,7 @@ let englishStrings: [String: String] = [
     "秘书工作中": "The secretary is working",
     "秘书没能启动": "The secretary couldn't start",
     "秘书最近没能回复": "The secretary hasn't been able to reply",
+    "秘书在等你回答": "The secretary is waiting for your answer",
     "秘书休息中": "The secretary is resting",
     "有待决策事项或成果，请打开工作窗口查看。": "Something needs your decision or a result is ready. Open the work window to see it.",
     "取消": "Cancel",

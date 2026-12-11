@@ -95,6 +95,9 @@ class Terminal:
     def __init__(self, key, title, request, process, master, hook_file, config_dir):
         self.key, self.title, self.request = key, title, request
         self.tool = getattr(request, "tool", "claude") if request is not None else "claude"  # claude | codex
+        # Claude stopped mid-turn for the user (a question menu, a permission prompt): its Notification hook says so.
+        # Until the user answers, this terminal isn't working, it is waiting for them.
+        self.waiting_on_user = False
         self.typed = ""  # Codex: text typed since the last Enter (it has no submit hook to say a turn began)
         self.codex_hooks = False  # Codex with Attention's trusted hooks: handled exactly like Claude
         self.last_turn = None  # a turn's end can arrive twice on Codex (hook and notify): count it once
@@ -175,7 +178,7 @@ class TerminalManager:
     def listing(self):
         self.poll()
         # A freshly opened session waiting at its prompt is idle too, not "working".
-        return [{"key": t.key, "title": t.title, "open": t.alive(), "idle": t.idle or not t.prompted, "session_id": t.session_id,
+        return [{"key": t.key, "title": t.title, "open": t.alive(), "idle": t.idle or not t.prompted, "waiting_on_user": t.waiting_on_user, "session_id": t.session_id,
                  "role": t.role, "run_id":t.run_id,"user_draft_pending":t.user_draft_pending,"user_typing":bool(getattr(t,"draft","").strip()),"awaiting_submit":t.awaiting_submit,
                  "queued": len(t.queue), "awaiting_trust": t.awaiting_trust, "awaiting_login": t.awaiting_login, "tool": t.tool} for t in self.terminals.values()]
 
@@ -246,7 +249,7 @@ class TerminalManager:
         hook_file.chmod(0o600)
         hook = _hook_config(hook_file)
         settings_path = directory / f"settings-{key}.json"
-        _private_json(settings_path, {"hooks": {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook}})
+        _private_json(settings_path, {"hooks": {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook, "Notification": hook}})
         user = getattr(self.host.adapter, "user_claude", None)
         cli = self.host.adapter.cli() if hasattr(self.host.adapter, "cli") else profile.cli_path
         argv = [str(cli), "--resume", session_id, "--settings", str(settings_path)]
@@ -301,7 +304,7 @@ class TerminalManager:
             return self._spawn_codex(key, title, request, argv, spec, home, hook_file, prompt, instructions)
         settings = json.loads(settings_path.read_text())
         hook = _hook_config(hook_file)
-        settings["hooks"] = {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook}
+        settings["hooks"] = {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook, "Notification": hook}
         settings["skipDangerousModePermissionPrompt"] = True  # the bypass-mode confirmation defaults to "No, exit"
         _private_json(settings_path, settings)
         # Folder trust is the user's call: if Claude asks, the question shows in this tab and the Host waits.
@@ -591,7 +594,16 @@ class TerminalManager:
                     and not payload.get("attention_fallback")):
                 terminal.skip_late_stop = False   # the late report of a turn already ended from Claude's record
                 continue
+            if payload.get("hook_event_name") == "Notification":
+                # Only a stop that needs the user's answer. idle_prompt comes a minute after a turn ended (Claude
+                # waiting for the next message), and other kinds (auth_success…) need nothing.
+                if (payload.get("notification_type") in WAITING_KINDS and not terminal.idle
+                        and (terminal.session_id is None or payload.get("session_id") == terminal.session_id)):
+                    terminal.waiting_on_user = True
+                    events_of(self.host).record("terminal_waiting", key=terminal.key, kind=payload.get("notification_type"))
+                continue
             if payload.get("hook_event_name") == "UserPromptSubmit":
+                terminal.waiting_on_user = False
                 terminal.skip_late_stop = False
                 # A turn really started, unless its failure (Codex's ■ line, read from the screen) came in first.
                 terminal.idle = terminal.ended_early
@@ -625,6 +637,7 @@ class TerminalManager:
                     continue
                 terminal.last_turn = payload["turn_id"]
             terminal.idle = True
+            terminal.waiting_on_user = False
             started = getattr(terminal, "turn_started", None)
             events_of(self.host).record("turn_end", key=terminal.key, failed=failed,
                                         secs=round(time.time() - started, 1) if started else None)
@@ -770,6 +783,7 @@ class TerminalManager:
             terminal.injected = []
             terminal.awaiting_submit = False  # do not retry Enter into a user's new draft
         if not reply_only:
+            terminal.waiting_on_user = False   # the user is answering (a focus report or a scroll is not an answer)
             terminal.last_user_input = terminal.last_activity = time.time()
             _track_draft(terminal, data)
         sent, deadline = 0, time.monotonic() + 2.0
@@ -1016,6 +1030,7 @@ class TerminalManager:
             del self.terminals[key]
 
 
+WAITING_KINDS = ("permission_prompt", "elicitation_dialog")  # Claude's Notification kinds that wait for an answer
 HOOK_TIMEOUT = 30  # seconds; Claude's default is ten minutes, and a turn isn't over for Attention until its hook ran
 
 

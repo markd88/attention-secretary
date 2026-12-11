@@ -1,4 +1,4 @@
-"""The secretary's badge: working, resting, or one of two things that need the user.
+"""The secretary's badge: working, resting, or something that needs the user.
 
 "Hasn't been able to reply" looks only at the outcome: something for the secretary not yet handled, timed while the
 secretary is idle (not mid-turn, no unsent draft of the user's), awake time only; 15 minutes of that, and the badge
@@ -25,6 +25,9 @@ Scenario table agreed with the user (2026-12-10), row → test:
  restarted within seconds → unchanged; missing 90 s → not_started: test_a_missing_secretary_terminal…
  quits right after starting twice → not_started: test_quitting_twice_right_after_starting_needs_the_user
  quitting/updating → resting: test_quitting_or_updating_shows_resting
+ a question menu / permission prompt waiting (real test 2026-12-10) → waiting_on_you until answered:
+   test_a_question_waiting_for_the_user_shows_yellow_until_they_answer, test_a_question_clears_when_the_turn_ends,
+   test_other_notifications_say_nothing, test_an_executor_waiting_for_the_user_is_not_working
  the window losing the Host: tests/js/reconnect_badge_harness.js (test_web_rendering)
 """
 import asyncio
@@ -399,3 +402,63 @@ def test_inputs_waiting_on_a_user_decision_are_not_owed(office):
                            ("d1", "__office__", "?", "pending", json.dumps({"kind": "run_failure", "input_event_ids": [event_id]}),
                             "h", clock.now().isoformat()))
     assert not host.secretary_owes()
+
+
+WAITING = {"state": "attention", "reason": "waiting_on_you", "target": "secretary"}
+
+
+def notify(host, terminal, kind, session_id=None):
+    with open(terminal.hook_file, "a") as stream:
+        stream.write(json.dumps({"hook_event_name": "Notification", "notification_type": kind,
+                                 "message": "Claude needs your permission",
+                                 "session_id": session_id or terminal.session_id}) + "\n")
+    host.terminals._read_hooks(terminal)
+
+
+def test_a_question_waiting_for_the_user_shows_yellow_until_they_answer(office):
+    """Real test 2026-12-10: a question menu (AskUserQuestion) or a permission prompt kept the badge on working for
+    good. Claude says so with its Notification hook; the badge then asks the user, and goes back once they answer."""
+    host, clock = office
+    terminal = ready_secretary(host)
+    terminal.idle = False
+    notify(host, terminal, "permission_prompt")
+    assert shown(host) == WAITING
+    host.terminals.write(USER, SECRETARY, b"\x1b[I")           # the window reporting focus is not an answer
+    host.terminals.write(USER, SECRETARY, b"\x1b[<64;10;5M")   # nor is scrolling
+    assert shown(host) == WAITING
+    host.terminals.write(USER, SECRETARY, b"\r")               # the user picks an option
+    assert shown(host)["state"] == "working"
+
+
+def test_a_question_clears_when_the_turn_ends(office):
+    host, clock = office
+    terminal = ready_secretary(host)
+    terminal.idle = False
+    notify(host, terminal, "elicitation_dialog")
+    assert shown(host) == WAITING
+    with open(terminal.hook_file, "a") as stream:
+        stream.write(json.dumps({"hook_event_name": "Stop", "session_id": terminal.session_id}) + "\n")
+    host.terminals._read_hooks(terminal)
+    assert shown(host)["state"] == "resting"
+
+
+def test_other_notifications_say_nothing(office):
+    """idle_prompt fires a minute after a turn ended (Claude waiting for the next message): nothing is wrong."""
+    host, clock = office
+    terminal = ready_secretary(host)
+    notify(host, terminal, "idle_prompt")
+    notify(host, terminal, "auth_success")
+    assert shown(host)["state"] == "resting"
+    terminal.idle, terminal.session_id = False, "this-session"
+    notify(host, terminal, "permission_prompt", session_id="another-session")   # an old session's late report
+    assert shown(host)["state"] == "working"
+
+
+def test_an_executor_waiting_for_the_user_is_not_working(office, monkeypatch):
+    """A task session waiting on the user isn't working; it isn't the secretary's problem either."""
+    host, clock = office
+    ready_secretary(host)
+    listing = host.terminals.listing
+    monkeypatch.setattr(host.terminals, "listing", lambda: listing() + [
+        {"key": "execution-1", "open": True, "idle": False, "waiting_on_user": True}])
+    assert shown(host) == {"state": "resting", "reason": None, "target": None}
