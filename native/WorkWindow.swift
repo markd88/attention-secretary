@@ -194,6 +194,9 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // A start is under way (a Dock click while Attention starts): just bring the window forward. Starting again
+        // sent another start request and reloaded the screen, restarting the logo or the first-run steps.
+        if starting { return }
         web.evaluateJavaScript("window.ddWindowOpened && window.ddWindowOpened();",completionHandler:nil)
         client.connect { result in
             switch result {
@@ -265,14 +268,19 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     static let stepMinimum: TimeInterval = 1.0
     /// A relaunch's logo screen stays at least this long, so a fast start doesn't flash it.
     static let relaunchMinimum: TimeInterval = 0.8
+    /// The background is being started (from the first-run steps or a relaunch), until the window opens or it fails.
+    private var starting = false
     @objc private func handleDisconnectedAction() {
         switch disconnectedState {
         case .needsApplicationsInstall:
             NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
         case .firstStart, .startFailed:
+            guard !starting else { return }   // a second click on the start button while it runs
+            starting = true                   // from the first step on, so a Dock click doesn't reset the steps
             welcomeProgress(1, "准备工作目录…")
             DispatchQueue.main.asyncAfter(deadline: .now() + WorkWindow.stepMinimum) {
                 self.welcomeProgress(2, "正在启动本地后台…")
+                self.starting = false   // handed over to startBackground, which holds it until the start ends
                 self.startBackground(shownAt: Date(), minimum: WorkWindow.stepMinimum)
             }
         }
@@ -285,15 +293,21 @@ final class WorkWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     }
     /// Start the background, then open the work window once the current screen has been up for `minimum` seconds.
     private func startBackground(shownAt: Date, minimum: TimeInterval) {
+        guard !starting else { return }
+        starting = true
         client.startBackground { result in
             switch result {
             case .success:
                 self.client.request(path:"/v1/control",body:["action":"start_work"]) { result in
-                    guard case .success = result else { self.showDisconnected(.startFailed); return }
+                    guard case .success = result else { self.starting = false; self.showDisconnected(.startFailed); return }
                     let wait = max(0, minimum - Date().timeIntervalSince(shownAt))
-                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.window.contentView = self.web; self.open() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                        self.starting = false
+                        self.window.contentView = self.web; self.open()
+                    }
                 }
             case .failure(let error):
+                self.starting = false
                 if case LocalError.invalidInstallLocation = error { self.showDisconnected(.needsApplicationsInstall) }
                 else { self.showDisconnected(.startFailed) }
             }

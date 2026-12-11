@@ -58,3 +58,20 @@ def test_each_step_in_the_window_stays_up_a_second_even_when_done_sooner():
     result = subprocess.run(["node", "-e", program], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == '{"waits":[0,800,0],"shown":[1,2,3]}'
+
+
+def test_clicking_the_dock_icon_while_starting_does_not_start_again():
+    """Request #1: clicking the Dock icon while Attention was still starting ran the whole start again (another
+    start request, another start_work) and reloaded the screen: the logo restarted and first-run setup jumped back to
+    its first step. While a start is under way, reopening only brings the window forward."""
+    opening = WINDOW.split("    func open() {", 1)[1].split("\n    }", 1)[0]
+    front, rest = opening.split("if starting { return }", 1)
+    assert "makeKeyAndOrderFront" in front and "client.connect" not in front
+    assert "client.connect" in rest
+    start = WINDOW.split("private func startBackground(shownAt: Date, minimum: TimeInterval) {", 1)[1].split("\n    }\n", 1)[0]
+    assert start.lstrip().startswith("guard !starting else { return }")
+    assert "starting = true" in start
+    # Every way out of a start clears it: success (before the window opens again) and each failure.
+    assert start.count("self.starting = false") >= 3
+    handler = WINDOW.split("@objc private func handleDisconnectedAction()", 1)[1].split("private func showRelaunch", 1)[0]
+    assert "guard !starting else { return }" in handler and "starting = true" in handler
