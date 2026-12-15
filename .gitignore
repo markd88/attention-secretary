@@ -16,3 +16,4 @@ dist/
 .claude/
 # Copied from the root README at publish time
 packaging/npm/README.md
+graphify-out/
