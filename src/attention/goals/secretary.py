@@ -564,6 +564,34 @@ class SecretaryCoordinator:
         """Reply to a secretary progress request in this exact run/generation. Not user acceptance or new task authority."""
         return self.progress_requests.reply(context,request_id,kind,summary,next_action,evidence)
 
+    # ---- who started an executor's current turn ------------------------------------------------------------
+    # User 2026-12-14: after taking over a task and talking with its executor for an hour, the item still sat on the
+    # home page as "result ready". A result the user is reading in the task's own terminal isn't waiting for them.
+    def turn_started(self, execution_id: str, by_user: bool) -> None:
+        key = "user_turn:" + execution_id
+        with self.store.transaction() as connection:
+            if by_user:
+                connection.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                                   (key, encode({"at": self.clock.now().isoformat()})))
+            else:
+                connection.execute("DELETE FROM settings WHERE key=?", (key,))
+        if not by_user:
+            return
+        try:
+            item_id = self.executions.get(execution_id)["item_id"]
+            with self.store.transaction() as connection:
+                record = self.ledger.record(item_id)
+                if not record["archived"] and record["data"].get("stage") == "result_ready":
+                    self.ledger._write(connection, item_id, "items", {**record["data"], "stage": "in_progress"},
+                                       ActorContext(kind="host", actor_id="user-took-up"), [], kind="user_took_up")
+        except (ValueError, KeyError, TypeError):
+            pass
+
+    def user_turn(self, execution_id: str) -> bool:
+        """The executor's latest turn was started by the user typing in its terminal (not by the Host)."""
+        with self.store.transaction() as connection:
+            return connection.execute("SELECT 1 FROM settings WHERE key=?", ("user_turn:" + execution_id,)).fetchone() is not None
+
     def _sync_execution_status(self,context,execution_id:str,report_id:str):
         """Update task status/summary from the latest single-executor report with provenance. Never marks completed or overrides user stop."""
         return self.progress_requests.sync_status(context,execution_id,report_id)

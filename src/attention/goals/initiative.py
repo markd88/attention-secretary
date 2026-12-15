@@ -186,7 +186,9 @@ class Initiatives:
         with self.host.store.transaction() as connection:
             record = ledger.record(execution["item_id"])
             # The user finished or deleted the item meanwhile: their decision stands, the result stays with the task.
-            if not record["archived"] and record["data"].get("stage") != "completed":
+            # The user took over and is reading it in the terminal: not waiting for them on the home page.
+            if (not record["archived"] and record["data"].get("stage") != "completed"
+                    and not self.host.user_turn(execution["execution_id"])):
                 body = {**record["data"], "stage": "result_ready"}
                 ledger._write(connection, execution["item_id"], "items", body, HOST, [execution["execution_id"]])
         self.host.terminals.request_close(execution["execution_id"])   # a terminal the user talked in stays open

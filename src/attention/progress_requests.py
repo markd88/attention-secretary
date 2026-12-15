@@ -232,6 +232,8 @@ class ProgressRequests:
             report=reports[0]
             state={'started':'in_progress','milestone':'in_progress','direction_changed':'in_progress','blocked':'waiting','decision_needed':'waiting','result_ready':'result_ready'}.get(report['kind'])
             if state is None:return {'updated':False,'reason':'Turn end/heartbeat is not task progress'}
+            # The user started this turn in the task's terminal: they are reading the result there, it isn't waiting.
+            if state=='result_ready' and host.user_turn(execution_id):state='in_progress'
             if item['stage']=='result_ready' and state=='in_progress':return {'updated':False,'reason':'Result awaiting review is not reset by routine progress'}
             data=host.ledger.record(item['id'])['data']
             data.update(summary=report['summary'],next_action=report.get('next_action',''),status_report_id=report_id,stage=state)

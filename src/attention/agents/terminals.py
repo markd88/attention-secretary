@@ -227,6 +227,15 @@ class TerminalManager:
         user = getattr(self.host.adapter, "user_claude", None)
         return user.config_dir() if user is not None else Path.home() / ".claude"
 
+    def _turn_by(self, terminal, user):
+        """Who started a worker's turn: the user (talking to it themself) or the Host (work handed over)."""
+        if getattr(terminal, "role", None) != "worker":
+            return
+        if user and getattr(self.host, "initiatives", None) is not None:
+            self.host.initiatives.user_typed(terminal.key)   # talking to the secretary's own research = taking it over
+        if hasattr(self.host, "turn_started"):
+            self.host.turn_started(terminal.key, by_user=user)
+
     def engage(self, terminal):
         if terminal.role == "worker" and not terminal.user_engaged:
             terminal.user_engaged = True
@@ -825,8 +834,7 @@ class TerminalManager:
                 # A /command (/model, /status…) opens a menu or changes a setting; it is not a turn for the model.
                 if terminal.typed.strip() and not terminal.typed.lstrip().startswith("/"):
                     terminal.idle = False
-                    if terminal.role == "worker" and getattr(self.host, "initiatives", None) is not None:
-                        self.host.initiatives.user_typed(terminal.key)   # talking to the secretary's own research = taking it over
+                    self._turn_by(terminal, user=True)
                 terminal.typed, terminal.user_draft_pending = "", False
         if b"\r" in data:
             terminal.ended_early = False
@@ -859,8 +867,7 @@ class TerminalManager:
             return
         if host_typed or not text:
             return
-        if terminal.role == "worker" and getattr(self.host, "initiatives", None) is not None:
-            self.host.initiatives.user_typed(terminal.key)   # talking to the secretary's own research = taking it over
+        self._turn_by(terminal, user=True)
         from attention.contracts import ActorContext, RuntimeEvent
         ident = str(uuid4())
         event = RuntimeEvent(event_id=ident, source="user", source_key="typed:" + ident, kind="user.typed",
@@ -912,6 +919,7 @@ class TerminalManager:
         if note:
             terminal.host_delivery_id = _pending_note(terminal, text, note)
         events_of(self.host).record("inject", key=key, events=len(event_ids), chars=len(text), note=bool(note))
+        self._turn_by(terminal, user=False)   # the Host hands a worker new work: its result waits for the user again
         terminal.prompted = True
         terminal.inflight.extend(event_ids)
         self.deliveries.phase(terminal.delivery_id, "sending", terminal.host_delivery_id)
