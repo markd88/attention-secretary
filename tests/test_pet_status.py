@@ -86,7 +86,8 @@ def test_status_counts_results_waiting_and_items_accepted(case):
         connection.execute("INSERT INTO secretary_decisions(decision_id,item_id,action) VALUES (?,?,?)", (decision,ready["id"],"clarification"))
     assert service(client,headers)["waiting_on_you"] == after["waiting_on_you"]  # same item counts once
     rows = client.get("/v1/status", headers=headers).json()["actionable"]["waiting_items"]
-    assert rows == [{"item_id": ready["id"], "title": "看调研结论", "description": "Need a decision too"}]
+    assert rows == [{"item_id": ready["id"], "title": "看调研结论", "description": "Need a decision too",
+                        "question": "Need a decision too"}]   # answered in the secretary chat (#4)
     host.decisions.resolve(decision,{"approved":False},user,client.get("/v1/status",headers=headers).json()["decisions"][0]["payload_hash"])
 
     def waiting_items():

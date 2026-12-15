@@ -7,6 +7,47 @@ from attention.contracts import ActorContext, RuntimeEvent
 from attention.runtime.store import encode
 
 
+# User 2026-12-14 (#4): a question card is just the question. Clicking it opens the secretary chat with this start
+# filled in; the user answers there, and the Host closes the card when that answer is sent. The window builds the same
+# text (web/secretary.js chatPrefix), so the two must stay in step.
+CHAT_PREFIX = {"zh": "回答「{question}」：", "en": "Re “{question}”: "}
+
+
+def chat_prefix(question: str, language: str) -> str:
+    text = " ".join(question.split())
+    short = text if len(text) <= 60 else text[:60] + "…"
+    return CHAT_PREFIX[language].format(question=short)
+
+
+def plain_question(proposal: dict) -> bool:
+    """A question the user answers in words; anything with its own buttons (delete, activation) is not."""
+    return proposal.get("kind") not in {"delete_item", "goal_activation"} and proposal.get("reason") != "terminal_delivery_uncertain"
+
+
+def answer_from_chat(store, prompt: str) -> list[str]:
+    """The user sent a prefilled answer to the secretary: close the question it answers. Returns the closed IDs."""
+    text = " ".join(prompt.split())
+    with store.transaction() as connection:
+        rows = [dict(row) for row in connection.execute(
+            "SELECT d.decision_id,d.question,d.proposal_json,d.payload_hash FROM decisions d JOIN secretary_decisions s "
+            "USING(decision_id) WHERE d.state='pending' AND s.action='clarification'")]
+    closed = []
+    for row in rows:
+        if not plain_question(json.loads(row["proposal_json"])):
+            continue
+        for language in CHAT_PREFIX:
+            prefix = " ".join(chat_prefix(row["question"], language).split())
+            if text.startswith(prefix):
+                event = DecisionService(store).resolve(row["decision_id"], {"text": text[len(prefix):].strip(), "via": "chat"},
+                                                       ActorContext(kind="user", actor_id="terminal:secretary"), row["payload_hash"])
+                with store.transaction() as connection:   # the secretary already has the answer: it was typed to it
+                    connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
+                                       (store.clock.now().isoformat(), event.event_id))
+                closed.append(row["decision_id"])
+                break
+    return closed
+
+
 class DecisionService:
     def __init__(self, store):
         self.store = store

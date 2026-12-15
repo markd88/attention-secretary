@@ -868,6 +868,12 @@ class TerminalManager:
         if host_typed or not text:
             return
         self._turn_by(terminal, user=True)
+        if terminal.key == SECRETARY:
+            from attention.goals.decisions import answer_from_chat
+            try:
+                answer_from_chat(self.host.store, prompt)
+            except (OSError, ValueError):
+                pass
         from attention.contracts import ActorContext, RuntimeEvent
         ident = str(uuid4())
         event = RuntimeEvent(event_id=ident, source="user", source_key="typed:" + ident, kind="user.typed",

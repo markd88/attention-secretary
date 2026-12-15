@@ -197,6 +197,16 @@
     await secretaryReadyForTyping();
     inputs.append("secretary","\x1b[200~"+text+"\x1b[201~");
   }
+  // A question card is just the question (#4): clicking it opens the secretary chat with the start of the answer
+  // filled in. Sending that answer closes the card (goals/decisions.py chat_prefix builds the same text).
+  function chatPrefix(question) {
+    const text = question.split(/\s+/).filter(Boolean).join(" "), chars = Array.from(text);
+    return t("回答「{question}」：",{question: chars.length > 60 ? chars.slice(0,60).join("") + "…" : text});
+  }
+  function answerInChat(question) {
+    if($("detail-dialog").open) $("detail-dialog").close();
+    return prefillSecretary(chatPrefix(question));
+  }
   function tellProgress(title) { return prefillSecretary(t("关于「{title}」：今天做了",{title})); }
   // What came of a done item, told to the secretary, which keeps it as the item's 结果.
   function tellResult(title) { return prefillSecretary(t("关于「{title}」：结果是",{title})); }
@@ -412,7 +422,7 @@
     if(!items.length) empty(root,t("目前没有需要你拍板的事项。秘书会继续处理其他工作。"));
     for(const item of items) {
       const row = node("div","","decision"), heading = node("h3");
-      const title = button(item.title,() => openItem(item.item_id));
+      const title = button(item.title,() => item.question ? answerInChat(item.question) : openItem(item.item_id));
       title.className = "waiting-title";
       heading.append(title);
       // Reports sometimes link to a document. The task detail keeps those links actionable.
@@ -448,18 +458,10 @@
         actions.append(button(t("核对后继续"),()=>send({approved:true}),true),button(t("不再重发"),()=>send({approved:false}),true));
         card.append(actions);
       } else {
-        const input = document.createElement("textarea"); input.rows = 2; input.required = true; input.setAttribute("aria-label",t("你的决定"));
-        input.dataset.keep = "answer:" + decision.decision_id;
-        const reply = node("details","","decision-reply"); reply.dataset.keep = "reply:" + decision.decision_id;
-        input.placeholder = t("写下你的回复…");
-        const submit = node("button",t("发送回复"),"decision-send"); submit.type = "submit"; submit.dataset.write = "";
-        reply.append(node("summary",t("回复秘书"),"decision-action"),input,submit);
-        card.append(reply);
-        card.addEventListener("submit",async event => {
-          event.preventDefault(); if(!fresh || !input.value.trim()) return;
-          submit.disabled = true;
-          try { await send({text:input.value}); } catch(error) { announce(error.message); } finally { submit.disabled = !fresh; }
-        });
+        card.classList.add("decision-chat");
+        const go = node("button",t("去和秘书说 →"),"decision-action"); go.type = "button";
+        card.addEventListener("click",() => answerInChat(decision.question));
+        card.append(go);
       }
       root.append(card);
     });
