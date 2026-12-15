@@ -836,7 +836,8 @@ class TerminalManager:
                 if terminal.typed.strip() and not terminal.typed.lstrip().startswith("/"):
                     terminal.idle = False
                     self._turn_by(terminal, user=True)
-                    self._answer_question(terminal, getattr(terminal, "sent_draft", ""))
+                    # Keep their words as the hook would (\x00 stands for text recalled with Up, which isn't visible).
+                    self._record_prompt(terminal, getattr(terminal, "sent_draft", "").replace("\x00", ""), host_typed=False)
                 terminal.typed, terminal.user_draft_pending = "", False
         if b"\r" in data:
             terminal.ended_early = False

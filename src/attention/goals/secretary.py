@@ -29,7 +29,7 @@ from attention.runtime.timers import TimerService
 
 
 SECRETARY_ACTIONS = {
-    "get_overview", "get_goal", "save_checkpoint", "request_decision", "save_artifact",
+    "get_overview", "get_goal", "save_checkpoint", "request_decision", "close_question", "save_artifact",
     "list_items", "get_item", "create_item", "update_item", "request_delete_item", "create_line",
     "search_knowledge", "save_knowledge", "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
     "create_execution", "continue_execution", "close_execution", "link_session", "get_execution", "list_executions",
@@ -547,6 +547,7 @@ class SecretaryCoordinator:
             "offer_first_step": self._offer_first_step, "decline_first_step": self._decline_first_step,
             "report_progress": self._report_progress,
             "publish_home": self._publish_home, "request_decision": self._item_decision,
+            "close_question": self._close_question,
             "read_input": self._read_input,
             "read_execution_artifact": self._read_execution_artifact,
             "list_capabilities": self._list_capabilities, "install_skill": self._install_skill,
@@ -790,12 +791,23 @@ class SecretaryCoordinator:
         """Read high-level current work; detailed execution history stays in its workspace."""
         with self.store.transaction() as connection:
             decisions = [dict(row) for row in connection.execute(
-                "SELECT d.decision_id,d.question,d.state,s.item_id FROM decisions d "
+                "SELECT d.decision_id,d.goal_id,d.question,d.state,s.item_id FROM decisions d "
                 "LEFT JOIN secretary_decisions s USING(decision_id) WHERE d.state='pending'"
             )]
+            # An executor's question closed by the user's answer: the secretary still has to pass that answer on.
+            answered = [dict(row) for row in connection.execute(
+                "SELECT d.question,d.answer_json,e.execution_id AS asked_by_execution FROM decisions d "
+                "JOIN executions e ON e.goal_id=d.goal_id WHERE d.state='resolved' AND d.resolved_at>=? "
+                "ORDER BY d.resolved_at DESC LIMIT 10", ((self.clock.now() - timedelta(days=1)).isoformat(),))]
+        for entry in answered:
+            entry["answer"] = json.loads(entry.pop("answer_json")).get("text", "")
+        for decision in decisions:
+            asked_by = self._asking_execution(decision.pop("goal_id"))
+            if asked_by:
+                decision["asked_by_execution"] = asked_by
         return {
             "inspection_facts":__import__("attention.inspection",fromlist=["InspectionSnapshot"]).InspectionSnapshot(self).build(),
-            "work": self.ledger.list_items(limit=60), "decisions": decisions,
+            "work": self.ledger.list_items(limit=60), "decisions": decisions, "answered_executor_questions": answered,
             "lines": self.ledger.structure()["workstreams"],   # an item's project_id is one of these
             "executions": [{key: value for key, value in execution.items() if key != "handoff"}
                            for execution in self.executions.list(limit=50)],
@@ -1681,6 +1693,19 @@ class SecretaryCoordinator:
                 (result["decision_id"], item_id, "clarification"),
             )
         return result
+
+    def _asking_execution(self, goal_id):
+        with self.store.transaction() as connection:
+            row = connection.execute("SELECT execution_id FROM executions WHERE goal_id=?", (goal_id,)).fetchone()
+        return row[0] if row else None
+
+    def _close_question(self, context, decision_id: str, answer: str, source_refs: list[str]):
+        """The user answered a pending question in their own words: close its card. `answer` is what they decided, in
+        one line; cite their message. Not for delete confirmations. When the result has asked_by_execution, an
+        executor asked: pass the answer on to it with continue_execution."""
+        from attention.goals.decisions import close_answered
+        asked_by = self._asking_execution(close_answered(self.store, decision_id, answer, source_refs)["goal_id"])
+        return {"closed": decision_id, **({"asked_by_execution": asked_by} if asked_by else {})}
 
     async def _deliver_to_terminal(self, actionable):
         from attention.agents.terminals import SECRETARY

@@ -24,29 +24,63 @@ def plain_question(proposal: dict) -> bool:
     return proposal.get("kind") not in {"delete_item", "goal_activation"} and proposal.get("reason") != "terminal_delivery_uncertain"
 
 
-def answer_from_chat(store, prompt: str) -> list[str]:
-    """The user sent a prefilled answer to the secretary: close the question it answers. Returns the closed IDs."""
+def _pending_questions(connection) -> list[dict]:
+    """Open questions the user answers in words, oldest first. The Host's own (a failed run) have no
+    secretary_decisions row."""
+    rows = [dict(row) for row in connection.execute(
+        "SELECT d.decision_id,d.goal_id,d.question,d.proposal_json,d.payload_hash,d.created_at FROM decisions d "
+        "LEFT JOIN secretary_decisions s USING(decision_id) WHERE d.state='pending' "
+        "AND COALESCE(s.action,'clarification')='clarification' ORDER BY d.rowid")]
+    return [row for row in rows if plain_question(json.loads(row["proposal_json"]))]
+
+
+def _close(store, row: dict, answer: dict) -> None:
+    """Record the user's answer, which the secretary already has: it was said to it, so nothing is delivered again."""
+    with store.transaction() as connection:
+        event = DecisionService(store).resolve(row["decision_id"], answer,
+                                               ActorContext(kind="user", actor_id="terminal:secretary"), row["payload_hash"])
+        connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
+                           (store.clock.now().isoformat(), event.event_id))
+
+
+def answer_from_chat(store, prompt: str) -> str | None:
+    """The user sent a prefilled answer to the secretary: close the question it answers. Returns the closed ID.
+    Questions worded the same are closed one per answer, so none disappears unanswered."""
     text = " ".join(prompt.split())
     with store.transaction() as connection:
-        rows = [dict(row) for row in connection.execute(
-            "SELECT d.decision_id,d.question,d.proposal_json,d.payload_hash FROM decisions d JOIN secretary_decisions s "
-            "USING(decision_id) WHERE d.state='pending' AND s.action='clarification'")]
-    closed = []
+        rows = _pending_questions(connection)
     for row in rows:
-        if not plain_question(json.loads(row["proposal_json"])):
-            continue
         for language in CHAT_PREFIX:
             prefix = " ".join(chat_prefix(row["question"], language).split())
             at = text.find(prefix)   # not only at the start: the box may have held an unsent draft already
             if at >= 0:
-                event = DecisionService(store).resolve(row["decision_id"], {"text": text[at + len(prefix):].strip(), "via": "chat"},
-                                                       ActorContext(kind="user", actor_id="terminal:secretary"), row["payload_hash"])
-                with store.transaction() as connection:   # the secretary already has the answer: it was typed to it
-                    connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
-                                       (store.clock.now().isoformat(), event.event_id))
-                closed.append(row["decision_id"])
+                _close(store, row, {"text": text[at + len(prefix):].strip(), "via": "chat"})
+                return row["decision_id"]
+    return None
+
+
+def close_answered(store, decision_id: str, answer: str, source_refs: list[str]) -> dict:
+    """The user answered in their own words, without the card: the secretary closes it, citing what they said. It must
+    be a message the user sent after the question was asked; their words are kept with the answer."""
+    if not answer.strip() or len(answer) > 4000:
+        raise ValueError("Say in one line what the user answered")
+    with store.transaction() as connection:
+        row = next((row for row in _pending_questions(connection) if row["decision_id"] == decision_id), None)
+        if row is None:
+            raise PermissionError("Not an open question you can close. Only the user answers a delete confirmation or "
+                                  "any other card with its own buttons, in their window.")
+        for ref in source_refs:
+            said = connection.execute(
+                "SELECT payload_json FROM inbox_events WHERE event_id=? AND source='user' AND actor_kind='user' "
+                "AND kind IN ('user.typed','user.message') AND created_at>=?", (ref, row["created_at"])).fetchone()
+            if said:
                 break
-    return closed
+        else:
+            raise PermissionError("Cite the user's own message that answers this question, sent after it was asked "
+                                  '(read_input "latest" gives their most recent one). If they have not answered, leave it open.')
+        _close(store, row, {"text": answer.strip(), "said": json.loads(said[0]).get("text", "")[:4000],
+                            "source_ref": ref, "via": "secretary"})
+        return row
 
 
 class DecisionService:

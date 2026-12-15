@@ -3,6 +3,8 @@ the answer filled in; the user answers there, and sending that answer closes the
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from attention.api.actionable import actionable
 from attention.business.deletion import request_delete
 from attention.goals.decisions import chat_prefix
@@ -126,3 +128,113 @@ def test_codex_without_hooks_keeps_it_when_the_prefill_was_deleted(case):
 
 def test_the_prefill_added_after_an_unsent_draft_still_answers(case):
     assert typed_into_codex(case, "顺便说一下 ".encode(), PREFILL, "先投 SSRN".encode(), b"\r") == "resolved"
+
+
+# ---- answered in the user's own words: the secretary closes the card --------------------------------------------
+
+def say(host, text):
+    """The user types to the secretary; returns the ID of their message."""
+    host.terminals._record_prompt(secretary_terminal(), text, host_typed=False)
+    with host.store.transaction() as db:
+        return db.execute("SELECT event_id FROM inbox_events WHERE kind='user.typed' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+
+
+def test_the_secretary_closes_a_question_the_user_answered_in_their_own_words(case):
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        asked = host._item_decision(sec, "先投哪个平台？", {}, item["id"])["decision_id"]
+        case.clock.advance(5)
+        said = say(host, "平台就 SSRN 吧")
+        assert pending(host)[asked] == "pending"
+        closed = host.handlers()["close_question"](sec, asked, "先投 SSRN", [said])
+        assert closed["closed"] and "asked_by_execution" not in closed
+        assert pending(host)[asked] == "resolved"
+        with host.store.transaction() as db:
+            answer = db.execute("SELECT answer_json FROM decisions WHERE decision_id=?", (asked,)).fetchone()[0]
+            undelivered = db.execute("SELECT count(*) FROM inbox_events WHERE kind='user.decision.resolved' AND state!='processed'").fetchone()[0]
+        assert "平台就 SSRN 吧" in answer and said in answer and undelivered == 0   # the user's words are kept with it
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
+
+
+def test_the_secretary_cannot_close_a_question_without_an_answer_from_the_user(case):
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        before = say(host, "帮我看看投哪里")
+        case.clock.advance(5)
+        asked = host._item_decision(sec, "先投哪个平台？", {}, item["id"])["decision_id"]
+        close = host.handlers()["close_question"]
+        for refs in ([], ["made-up"], [before]):      # nothing, not a message, said before the question was asked
+            with pytest.raises(PermissionError):
+                close(sec, asked, "SSRN", refs)
+        assert pending(host)[asked] == "pending"
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
+
+
+def test_the_secretary_cannot_close_a_delete_confirmation(case):
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        asked = request_delete(host, item["id"], [say(host, "删掉 Work")])["decision_id"]
+        case.clock.advance(5)
+        with pytest.raises(PermissionError):
+            host.handlers()["close_question"](sec, asked, "删", [say(host, "对，删吧")])
+        assert pending(host)[asked] == "pending"
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
+
+
+def test_closing_an_executors_question_says_who_to_tell(case):
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        asked = host._item_decision(worker, "用哪个模板？", {})["decision_id"]
+        case.clock.advance(5)
+        assert next(d for d in host._secretary_overview(sec)["decisions"] if d["decision_id"] == asked)["asked_by_execution"] == ident
+        assert host.handlers()["close_question"](sec, asked, "第二个", [say(host, "用第二个")])["asked_by_execution"] == ident
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
+
+
+def test_only_the_secretary_has_the_tool():
+    from attention.goals.secretary import EXECUTION_ACTIONS, SECRETARY_ACTIONS
+    assert "close_question" in SECRETARY_ACTIONS and "close_question" not in EXECUTION_ACTIONS
+    assert "close_question" in (ROOT / "src/attention/resources/secretary.md").read_text()
+
+
+def test_a_failed_run_question_is_answered_from_the_chat_too(case):
+    """The Host asks this one itself, so it has no secretary_decisions row; it used to stay open after the answer."""
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        question = "执行未完成，是否重试或调整任务？"
+        first = host.decisions.create("__office__", question, {"kind": "run_failure", "run_id": "a", "input_event_ids": []})
+        second = host.decisions.create("__office__", question, {"kind": "run_failure", "run_id": "b", "input_event_ids": []})
+        host.terminals._record_prompt(secretary_terminal(), chat_prefix(question, "zh") + "重试", host_typed=False)
+        assert pending(host) == {first: "resolved", second: "pending"}      # one answer, one card
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
+
+
+def test_codex_without_hooks_keeps_the_users_words(case):
+    """Without them the secretary could never cite what the user said."""
+    import os
+    host, item, ident, sec, worker, _ = fixture(case)
+    terminal, reader = codex_without_hooks()
+    try:
+        host.terminals.terminals["secretary"] = terminal
+        for data in ("先投 OSF".encode(), b"\x7f\x7f\x7f", b"SSRN", b"\r"):
+            host.terminals.write(USER, "secretary", data); os.read(reader, 65536)
+        assert host._read_input(sec, "latest")["text"] == "先投 SSRN"
+    finally:
+        host.terminals.terminals.clear(); host.store.close(); os.close(terminal.master); os.close(reader)
+
+
+def test_an_executors_question_closed_by_the_host_still_shows_who_to_tell(case):
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        host._item_decision(worker, "用哪个模板？", {})
+        say(host, chat_prefix("用哪个模板？", "zh") + "第二个")
+        overview = host._secretary_overview(sec)
+        assert overview["decisions"] == []
+        assert overview["answered_executor_questions"] == [{"question": "用哪个模板？", "answer": "第二个", "asked_by_execution": ident}]
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
