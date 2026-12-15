@@ -76,3 +76,53 @@ def test_the_question_card_has_no_reply_box_and_opens_the_chat():
     assert "回答「{question}」：" in helper and "60" in helper
     strings = (WEB / "strings.js").read_text()
     assert '"回答「{question}」：": "Re “{question}”: "' in strings
+
+
+def codex_without_hooks():
+    """A secretary terminal on Codex before its hooks are confirmed: the Host only sees what is typed into it."""
+    import os
+    reader, master = os.pipe()
+    terminal = SimpleNamespace(key="secretary", role="secretary", tool="codex", codex_hooks=False, master=master, typed="",
+                               injected=[], host_delivery_id=None, awaiting_trust=False, awaiting_login=False, idle=True,
+                               user_draft_pending=False, waiting_on_user=False, ended_early=False, prompted=False,
+                               last_user_input=0, last_activity=0, user_engaged=False, process=None)
+    return terminal, reader
+
+
+def typed_into_codex(case, *keys):
+    """Ask a question, type the keys the way the window sends them, and return the question's state."""
+    import os
+    host, item, ident, sec, worker, _ = fixture(case)
+    terminal, reader = codex_without_hooks()
+    try:
+        asked = host._item_decision(sec, "先投哪个平台？", {}, item["id"])
+        host.terminals.terminals["secretary"] = terminal
+        for data in keys:
+            host.terminals.write(USER, "secretary", data)
+            os.read(reader, 65536)
+        return pending(host)[asked["decision_id"]]
+    finally:
+        host.terminals.terminals.clear(); host.store.close(); os.close(terminal.master); os.close(reader)
+
+
+PREFILL = b"\x1b[200~" + "回答「先投哪个平台？」：".encode() + b"\x1b[201~"
+
+
+def test_codex_without_hooks_also_closes_the_question(case):
+    assert typed_into_codex(case, PREFILL, "先投 SSRN".encode(), b"\r") == "resolved"
+
+
+def test_codex_without_hooks_closes_it_after_a_long_answer(case):
+    assert typed_into_codex(case, PREFILL, ("因为收录更快，" * 60).encode(), b"\r") == "resolved"
+
+
+def test_codex_without_hooks_keeps_it_when_the_prefill_was_cleared(case):
+    assert typed_into_codex(case, PREFILL, b"\x15", "先聊别的".encode(), b"\r") == "pending"
+
+
+def test_codex_without_hooks_keeps_it_when_the_prefill_was_deleted(case):
+    assert typed_into_codex(case, PREFILL, b"\x7f" * 20, "先聊别的".encode(), b"\r") == "pending"
+
+
+def test_the_prefill_added_after_an_unsent_draft_still_answers(case):
+    assert typed_into_codex(case, "顺便说一下 ".encode(), PREFILL, "先投 SSRN".encode(), b"\r") == "resolved"

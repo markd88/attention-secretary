@@ -72,6 +72,7 @@ def _track_draft(terminal, data: bytes) -> None:
         if ch in "\r\n":
             if draft.strip():
                 terminal.submitted_at = time.time()
+                terminal.sent_draft = draft   # what that Enter sent, for a tool with no submit hook
             draft = ""
         elif ch in "\x7f\b":
             draft = draft[:-1]
@@ -82,7 +83,7 @@ def _track_draft(terminal, data: bytes) -> None:
             draft = draft[:len(draft) - len(draft.split(" ")[-1])]
         elif ch >= " ":
             draft += ch
-    terminal.draft = draft[-2000:]
+    terminal.draft = draft[-8000:]   # long enough to still hold the start of a long answer
     terminal.user_draft_pending = bool(terminal.draft.strip()) or time.time() - getattr(terminal, "submitted_at", 0.0) < SUBMIT_GRACE
 
 
@@ -835,6 +836,7 @@ class TerminalManager:
                 if terminal.typed.strip() and not terminal.typed.lstrip().startswith("/"):
                     terminal.idle = False
                     self._turn_by(terminal, user=True)
+                    self._answer_question(terminal, getattr(terminal, "sent_draft", ""))
                 terminal.typed, terminal.user_draft_pending = "", False
         if b"\r" in data:
             terminal.ended_early = False
@@ -856,6 +858,16 @@ class TerminalManager:
             except OSError:
                 pass
 
+    def _answer_question(self, terminal, text):
+        """The user sent this to the secretary: if it answers a question card, close the card."""
+        if terminal.key != SECRETARY:
+            return
+        from attention.goals.decisions import answer_from_chat
+        try:
+            answer_from_chat(self.host.store, text)
+        except (OSError, ValueError):
+            pass
+
     def _record_prompt(self, terminal, prompt, host_typed):
         """Keep what the user typed themself as a user message, so it can later back an action that needs the
         user's word (marking work done). Anything the Host typed in is never recorded this way."""
@@ -868,12 +880,7 @@ class TerminalManager:
         if host_typed or not text:
             return
         self._turn_by(terminal, user=True)
-        if terminal.key == SECRETARY:
-            from attention.goals.decisions import answer_from_chat
-            try:
-                answer_from_chat(self.host.store, prompt)
-            except (OSError, ValueError):
-                pass
+        self._answer_question(terminal, prompt)
         from attention.contracts import ActorContext, RuntimeEvent
         ident = str(uuid4())
         event = RuntimeEvent(event_id=ident, source="user", source_key="typed:" + ident, kind="user.typed",

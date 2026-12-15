@@ -37,8 +37,9 @@ def answer_from_chat(store, prompt: str) -> list[str]:
             continue
         for language in CHAT_PREFIX:
             prefix = " ".join(chat_prefix(row["question"], language).split())
-            if text.startswith(prefix):
-                event = DecisionService(store).resolve(row["decision_id"], {"text": text[len(prefix):].strip(), "via": "chat"},
+            at = text.find(prefix)   # not only at the start: the box may have held an unsent draft already
+            if at >= 0:
+                event = DecisionService(store).resolve(row["decision_id"], {"text": text[at + len(prefix):].strip(), "via": "chat"},
                                                        ActorContext(kind="user", actor_id="terminal:secretary"), row["payload_hash"])
                 with store.transaction() as connection:   # the secretary already has the answer: it was typed to it
                     connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
