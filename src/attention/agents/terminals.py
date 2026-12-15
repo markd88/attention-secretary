@@ -41,7 +41,11 @@ CODEX_ERROR = re.compile(r"■\s*(?:unexpected status \d{3}|stream (?:error|disc
 INTERRUPTED = re.compile(r"Interrupted·Whatshould|Conversationinterrupted", re.I)  # Claude Code / Codex after Esc, spaces removed
 TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Doyoutrustthecontentsofthis(?:directory|folder)|Trustthisfolder\?|Hooksneedreview", re.I)
 # The tool's own sign-in screen (it shows when the user isn't logged in): the user signs in right there.
-LOGIN_SCREEN = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod|Notloggedin·Run/login|Pleaserun/login", re.I)
+LOGIN_SCREEN = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod|Notloggedin·Run/login", re.I)
+# What a turn says when the login expired. It stays in the conversation after the user signs in again and comes back with
+# every redraw (idle compaction, a resumed session), so it only counts when a turn has just failed (see _login_expired).
+LOGIN_EXPIRED, LOGIN_DONE = re.compile(r"Pleaserun/login", re.I), re.compile(r"Loginsuccessful", re.I)
+LOGIN_EXPIRED_GRACE = 5.0   # the line may be drawn a moment after the failure is reported
 SIGNED_IN = re.compile(r"Loginsuccessful|AskCodextodoanything|\?forshortcuts", re.I)
 SECRETARY = "secretary"
 SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn to start before the draft counts as gone
@@ -119,6 +123,7 @@ class Terminal:
         self.injected: list[str] = []  # Host-typed texts (whitespace-normalized) not yet seen as a submitted prompt
         self.awaiting_trust = False  # Claude is asking whether to trust this folder: only the user answers that
         self.awaiting_login = False  # the tool's sign-in screen is showing: the user signs in, Attention waits
+        self.failed_at = 0.0  # when a turn last failed
         self.signed_in_here = False  # the user signed in on this terminal's sign-in screen
         self._tail = ""  # recent screen text without escapes or spaces, for spotting that question
         self.host_delivery_id = None  # exact note receipt; never inferred from a JSON substring
@@ -529,11 +534,19 @@ class TerminalManager:
             if getattr(terminal, "awaiting_login", False):
                 terminal.signed_in_here = True
             terminal.awaiting_trust, terminal.awaiting_login, terminal._tail = True, False, ""
+        elif time.time() - getattr(terminal, "failed_at", 0.0) < LOGIN_EXPIRED_GRACE and self._login_expired(terminal):
+            terminal.awaiting_login = True
         elif getattr(terminal, "awaiting_login", False) and SIGNED_IN.search(terminal._tail):
             terminal.awaiting_login, terminal.signed_in_here, terminal._tail = False, True, ""   # signed in: at its input box
         elif not terminal.idle and INTERRUPTED.search(terminal._tail):
             # Esc stops a turn without a Stop hook: without this the session would look busy forever.
             terminal.idle, terminal._tail = True, ""
+
+    @staticmethod
+    def _login_expired(terminal) -> bool:
+        """The end of the screen says the login expired, with no successful sign-in after it."""
+        after = LOGIN_EXPIRED.split(terminal._tail)
+        return len(after) > 1 and not LOGIN_DONE.search(after[-1])
 
     def _drain(self, terminal):
         while True:
@@ -674,6 +687,8 @@ class TerminalManager:
                 self._record_session(terminal)
             if not failed:
                 terminal.failures = 0
+                if getattr(terminal, "awaiting_login", False):   # it answered, so it is signed in
+                    terminal.awaiting_login, terminal.signed_in_here = False, True
                 if self.on_turn_end:
                     self.on_turn_end(terminal, payload)
 
@@ -684,6 +699,9 @@ class TerminalManager:
         terminal.idle = True
         terminal.ended_early = True   # its start may still be unread in the hook log
         terminal.failures += 1
+        terminal.failed_at = time.time()
+        if self._login_expired(terminal):
+            terminal.awaiting_login = True
         pause = min(FAILURE_PAUSE_CAP, self.failure_pause * 2 ** (terminal.failures - 1))
         terminal.retry_after = time.time() + pause
         if terminal.inflight:
