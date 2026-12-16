@@ -206,8 +206,8 @@ def test_codex_first_host_can_switch_to_a_later_desktop_claude(case, tmp_path, m
     initial.write_text("#!" + sys.executable + " -I\nif __import__('sys').argv[1:] == ['--version']:\n"
                        "    print('codex-cli 0.174.0'); raise SystemExit\n" + FAKE_CODEX_HOOKS)
     initial.chmod(0o700)
-    def shell(*args, **kwargs):
-        return SimpleNamespace(stdout=f"{ENV_MARK}\nHOME={tmp_path}\0PATH={binary_dir}:/usr/bin:/bin\0\n{CLI_MARK}\n")
+    def shell(*args, **kwargs):   # the stand-in Claude needs CLAUDE_CONFIG_DIR: without it, it died right after READY
+        return SimpleNamespace(stdout=f"{ENV_MARK}\nHOME={tmp_path}\0CLAUDE_CONFIG_DIR={tmp_path}/claude-home\0PATH={binary_dir}:/usr/bin:/bin\0\n{CLI_MARK}\n")
     user = UserClaude(run=shell, base_env={"HOME": str(tmp_path)})
     settings = RuntimeSettings()
     host = build_host(case.paths, settings, user_claude=user)
@@ -231,6 +231,7 @@ def test_codex_first_host_can_switch_to_a_later_desktop_claude(case, tmp_path, m
         assert wait_for(reopened, host)
         terminal = host.terminals.get(SECRETARY)
         assert terminal.tool == "claude" and Path(terminal.process.args[0]) == cli
+        assert not wait_for(lambda: not terminal.alive(), host, seconds=1)   # and it stays open
         assert any(e.kind == "secretary.handoff" for e in host.store.pending())
     finally:
         host.terminals.close_now()
