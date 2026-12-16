@@ -40,13 +40,17 @@ CODEX_ERROR = re.compile(r"■\s*(?:unexpected status \d{3}|stream (?:error|disc
                          r"You've hit your usage limit|Quota exceeded|exceeded retry limit)[^\r\n]{0,240}", re.I)
 INTERRUPTED = re.compile(r"Interrupted·Whatshould|Conversationinterrupted", re.I)  # Claude Code / Codex after Esc, spaces removed
 TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Doyoutrustthecontentsofthis(?:directory|folder)|Trustthisfolder\?|Hooksneedreview", re.I)
-# The tool's own sign-in screen (it shows when the user isn't logged in): the user signs in right there.
-LOGIN_SCREEN = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod|Notloggedin·Run/login", re.I)
-# What a turn says when the login expired. It stays in the conversation after the user signs in again and comes back with
-# every redraw (idle compaction, a resumed session), so it only counts when a turn has just failed (see _login_expired).
-LOGIN_EXPIRED, LOGIN_DONE = re.compile(r"Pleaserun/login", re.I), re.compile(r"Loginsuccessful", re.I)
-LOGIN_EXPIRED_GRACE = 5.0   # the line may be drawn a moment after the failure is reported
-SIGNED_IN = re.compile(r"Loginsuccessful|AskCodextodoanything|\?forshortcuts", re.I)
+# The tool's own sign-in menu: the user chooses right there, and nothing may be typed into it.
+LOGIN_MENU = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod", re.I)
+LOGIN_CLOSED = re.compile(r"Loginsuccessful|Logininterrupted", re.I)
+LOGIN_DONE = re.compile(r"Loginsuccessful", re.I)
+AT_INPUT = re.compile(r"AskCodextodoanything|\?forshortcuts", re.I)
+SIGNED_OUT_FOOTER = re.compile(r"Notloggedin·Run/login", re.I)   # under Claude's input box while signed out
+# An expired login is never read from the screen: "Please run /login" stays in the conversation after the user signs in
+# again and comes back with every redraw. Claude names the reason when it reports the failed turn (StopFailure).
+LOGIN_ERROR = "authentication_failed"
+LOGIN_RETRY = 600.0   # seconds a signed-out session is left alone before a waiting message is tried again
+MENU_AFTER_COMMAND = 10.0   # once a session has answered, the menu only opens right after the user's /login
 SECRETARY = "secretary"
 SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn to start before the draft counts as gone
 _NOT_TYPED = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO.|\x1b")
@@ -123,7 +127,9 @@ class Terminal:
         self.injected: list[str] = []  # Host-typed texts (whitespace-normalized) not yet seen as a submitted prompt
         self.awaiting_trust = False  # Claude is asking whether to trust this folder: only the user answers that
         self.awaiting_login = False  # the tool's sign-in screen is showing: the user signs in, Attention waits
-        self.failed_at = 0.0  # when a turn last failed
+        self.login_retry_at = float("inf")  # while awaiting_login: hold Host messages until then (menu open: for good)
+        self.login_failed = False  # signed out as far as known, whether or not the sign-in menu is open
+        self.answered = False  # a turn ended normally here, so this session was signed in
         self.signed_in_here = False  # the user signed in on this terminal's sign-in screen
         self._tail = ""  # recent screen text without escapes or spaces, for spotting that question
         self.host_delivery_id = None  # exact note receipt; never inferred from a JSON substring
@@ -528,25 +534,57 @@ class TerminalManager:
         terminal.last_activity = time.time()
         text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\s", "", chunk.decode("utf-8", "replace"))
         terminal._tail = (terminal._tail + text)[-400:]
-        if LOGIN_SCREEN.search(terminal._tail) and hasattr(terminal, "awaiting_login"):
-            terminal.awaiting_login, terminal._tail = True, ""
+        if hasattr(terminal, "awaiting_login") and self._observe_login(terminal):
+            pass
         elif TRUST_QUESTION.search(terminal._tail):
             if getattr(terminal, "awaiting_login", False):
-                terminal.signed_in_here = True
-            terminal.awaiting_trust, terminal.awaiting_login, terminal._tail = True, False, ""
-        elif time.time() - getattr(terminal, "failed_at", 0.0) < LOGIN_EXPIRED_GRACE and self._login_expired(terminal):
-            terminal.awaiting_login = True
-        elif getattr(terminal, "awaiting_login", False) and SIGNED_IN.search(terminal._tail):
-            terminal.awaiting_login, terminal.signed_in_here, terminal._tail = False, True, ""   # signed in: at its input box
+                self._signed_in(terminal)
+            terminal.awaiting_trust, terminal._tail = True, ""
         elif not terminal.idle and INTERRUPTED.search(terminal._tail):
             # Esc stops a turn without a Stop hook: without this the session would look busy forever.
             terminal.idle, terminal._tail = True, ""
 
+    def _observe_login(self, terminal) -> bool:
+        """Follow the sign-in menu and the signed-out footer on screen. True when the screen's end was used up."""
+        tail = terminal._tail
+        menu = None
+        if not terminal.answered or (time.time() - terminal.last_user_input < MENU_AFTER_COMMAND
+                                     and getattr(terminal, "sent_draft", "").startswith(("/", "\x00"))):
+            menu = next(reversed(list(LOGIN_MENU.finditer(tail))), None)
+        if menu and not LOGIN_CLOSED.search(tail, menu.end()):
+            terminal.awaiting_login, terminal.login_retry_at, terminal._tail = True, float("inf"), ""
+            terminal.user_draft_pending = False   # the /login that opened it went through
+            return True
+        if terminal.awaiting_login:
+            menu_open = terminal.login_retry_at == float("inf")
+            if LOGIN_DONE.search(tail) or (menu_open and AT_INPUT.search(tail) and not SIGNED_OUT_FOOTER.search(tail)):
+                self._signed_in(terminal)
+                terminal._tail = ""
+                return True
+            if menu_open and LOGIN_CLOSED.search(tail):   # cancelled: back to how it was
+                self._login_menu_closed(terminal)
+                terminal._tail = ""
+                return True
+        elif not terminal.answered and SIGNED_OUT_FOOTER.search(tail):
+            self._signed_out(terminal)
+        return False
+
     @staticmethod
-    def _login_expired(terminal) -> bool:
-        """The end of the screen says the login expired, with no successful sign-in after it."""
-        after = LOGIN_EXPIRED.split(terminal._tail)
-        return len(after) > 1 and not LOGIN_DONE.search(after[-1])
+    def _signed_out(terminal):
+        """Leave it to the user for a while; then one waiting message is tried, since they may have signed in elsewhere."""
+        terminal.awaiting_login = terminal.login_failed = True
+        terminal.login_retry_at = time.time() + LOGIN_RETRY
+
+    @staticmethod
+    def _signed_in(terminal):
+        terminal.awaiting_login = terminal.login_failed = False
+        terminal.signed_in_here = True
+
+    def _login_menu_closed(self, terminal):
+        if terminal.login_failed:
+            self._signed_out(terminal)
+        else:
+            terminal.awaiting_login = False
 
     def _drain(self, terminal):
         while True:
@@ -623,6 +661,8 @@ class TerminalManager:
                 terminal.skip_late_stop = False   # the late report of a turn already ended from Claude's record
                 continue
             if payload.get("hook_event_name") == "Notification":
+                if payload.get("notification_type") == "auth_success" and getattr(terminal, "awaiting_login", False):
+                    self._signed_in(terminal)
                 # Only a stop that needs the user's answer. idle_prompt comes a minute after a turn ended (Claude
                 # waiting for the next message), and other kinds (auth_success…) need nothing.
                 if (payload.get("notification_type") in WAITING_KINDS and not terminal.idle
@@ -633,6 +673,8 @@ class TerminalManager:
             if payload.get("hook_event_name") == "UserPromptSubmit":
                 terminal.waiting_on_user = False
                 terminal.skip_late_stop = False
+                if getattr(terminal, "awaiting_login", False) and terminal.login_retry_at == float("inf"):
+                    self._login_menu_closed(terminal)   # a message went in, so no menu is open
                 # A turn really started, unless its failure (Codex's ■ line, read from the screen) came in first.
                 terminal.idle = terminal.ended_early
                 terminal.ended_early = False
@@ -687,8 +729,9 @@ class TerminalManager:
                 self._record_session(terminal)
             if not failed:
                 terminal.failures = 0
+                terminal.answered = True
                 if getattr(terminal, "awaiting_login", False):   # it answered, so it is signed in
-                    terminal.awaiting_login, terminal.signed_in_here = False, True
+                    self._signed_in(terminal)
                 if self.on_turn_end:
                     self.on_turn_end(terminal, payload)
 
@@ -699,9 +742,8 @@ class TerminalManager:
         terminal.idle = True
         terminal.ended_early = True   # its start may still be unread in the hook log
         terminal.failures += 1
-        terminal.failed_at = time.time()
-        if self._login_expired(terminal):
-            terminal.awaiting_login = True
+        if error == LOGIN_ERROR:
+            self._signed_out(terminal)
         pause = min(FAILURE_PAUSE_CAP, self.failure_pause * 2 ** (terminal.failures - 1))
         terminal.retry_after = time.time() + pause
         if terminal.inflight:
@@ -836,9 +878,9 @@ class TerminalManager:
             raise ValueError("Terminal input delivery unknown; verify before entering it again") from None
         if reply_only:
             return
-        if getattr(terminal, "awaiting_login", False):
+        if getattr(terminal, "awaiting_login", False) and terminal.login_retry_at == float("inf"):
             terminal.user_draft_pending = False
-            return  # typing on the sign-in screen is not a message to the agent
+            return  # typing on the sign-in menu is not a message to the agent
         if terminal.awaiting_trust:
             if b"\r" in data:
                 terminal.awaiting_trust = False  # answering the folder-trust question is not a message to the agent
@@ -931,8 +973,10 @@ class TerminalManager:
             return "starting"
         if now - terminal.last_user_input < self.typing_grace:
             return "typing"
-        if terminal.awaiting_trust or getattr(terminal, "awaiting_login", False):
-            return "trust" if terminal.awaiting_trust else "login"  # never type into the trust question or sign-in
+        if terminal.awaiting_trust:
+            return "trust"  # never type into the trust question
+        if getattr(terminal, "awaiting_login", False) and now < terminal.login_retry_at:
+            return "login"
         if now < terminal.retry_after:
             return "retry"  # its last turn failed on a model-service error: give the service a moment
         if not terminal.prompted and (not terminal.buffer or now - terminal.last_activity < 1.0):
