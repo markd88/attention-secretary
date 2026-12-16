@@ -1194,6 +1194,19 @@ class TerminalManager:
         if terminal is not None and terminal.process is not None and terminal.closing_since is not None:
             self.close_now(key)
 
+    def answered(self) -> set[str]:
+        """The open terminals with nothing left to do: the last turn ended normally (or none was asked for) and no
+        message is on its way in."""
+        done = set()
+        for terminal in list(self.terminals.values()):
+            if not terminal.alive():
+                continue
+            self._read_hooks(terminal)   # a turn may have begun or ended since the last look
+            if ((terminal.idle or not terminal.prompted) and not terminal.failures and not terminal.queue
+                    and not terminal.inflight and not terminal.awaiting_submit):
+                done.add(terminal.key)
+        return done
+
     def close_now(self, key=None):
         for terminal in list(self.terminals.values()):
             if key is not None and terminal.key != key or terminal.process is None:
