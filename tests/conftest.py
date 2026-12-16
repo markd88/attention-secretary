@@ -75,3 +75,9 @@ def store(case):
     yield lazy
     if lazy.instance is not None:
         lazy.instance.close()
+
+
+@pytest.fixture(autouse=True)
+def isolate_codex_home(tmp_path, monkeypatch):
+    """Sessions started in tests never look through the developer's own Codex session records."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))

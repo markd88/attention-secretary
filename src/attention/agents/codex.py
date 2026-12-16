@@ -2,6 +2,7 @@
 
 What Attention needs from a session, and how Codex provides it (checked against codex-cli 0.169):
 - the turn ended → `notify` (runs a program with the turn's JSON, including the session's `thread-id`).
+- the turn failed → nothing is run; its session record says so, with the reason (see `failed_turns`).
   Command-line hooks would need the user's review every launch, so they are not used.
 - Attention's reporting tools → an MCP server given with `-c mcp_servers.<name>=…`, its tools pre-approved.
 - the secretary's brief, kept off the screen → `developer_instructions`.
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import shlex
+from datetime import datetime
 from pathlib import Path
 
 CODEX = "codex"
@@ -52,8 +54,77 @@ def session_file(environment: dict, session_id: str) -> Path | None:
     """Codex keeps each session as ~/.codex/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl."""
     if not SESSION_ID.fullmatch(session_id or ""):
         return None
-    home = Path(environment.get("CODEX_HOME") or Path(environment.get("HOME") or Path.home()) / ".codex")
-    return next(iter(sorted((home / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl"))), None)
+    return next(iter(sorted(sessions_dir(environment).glob(f"*/*/*/rollout-*-{session_id}.jsonl"))), None)
+
+
+def sessions_dir(environment: dict) -> Path:
+    return Path(environment.get("CODEX_HOME") or Path(environment.get("HOME") or Path.home()) / ".codex") / "sessions"
+
+
+def _when(text) -> float:
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def new_session(environment: dict, cwd: Path, since: float, taken=()) -> Path | None:
+    """The record of the session just started in `cwd`, before anything has told us its ID. None when there isn't
+    exactly one it could be: a wrong guess would tie a task to somebody else's session."""
+    found = []
+    days = sorted(sessions_dir(environment).glob("*/*/*"))[-3:]    # only the latest days: sessions are many
+    for path in (path for day in days for path in day.glob("rollout-*.jsonl")):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            with path.open(encoding="utf-8", errors="replace") as record:
+                first = json.loads(record.readline())
+        except (OSError, ValueError):
+            continue
+        meta = first.get("payload") if isinstance(first, dict) and first.get("type") == "session_meta" else None
+        # The terminal app writes "cli" or "vscode" here; a subagent's is an object, and `codex exec` isn't a window.
+        if (isinstance(meta, dict) and isinstance(meta.get("source"), str) and meta["source"] != "exec" and meta.get("id") not in taken
+                and _when(meta.get("timestamp")) >= since
+                and os.path.realpath(str(meta.get("cwd"))) == os.path.realpath(cwd)):
+            found.append(path)
+    return found[0] if len(found) == 1 else None
+
+
+def session_id_of(record: Path) -> str | None:
+    match = re.search(r"([0-9a-f]{8}-[0-9a-f-]{27})$", Path(record).stem)
+    return match.group(1) if match else None
+
+
+def failed_turns(record: Path, offset: int) -> tuple[list[dict], int]:
+    """Turns that ended in an error, from what Codex added to its session record since `offset`, and the new offset.
+    Codex runs no Stop hook and no `notify` for them, and what it shows on screen varies with the error."""
+    try:
+        with Path(record).open("rb") as source:
+            source.seek(offset)
+            data = source.read()
+    except OSError:
+        return [], offset
+    complete = data.rfind(b"\n") + 1      # a line still being written is read next time
+    out = []
+    for line in data[:complete].splitlines():
+        if b'"task_complete"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+            turn = entry["payload"]
+            error = turn.get("error") if entry.get("type") == "event_msg" and turn.get("type") == "task_complete" else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if isinstance(error, dict):
+            out.append({"turn_id": turn.get("turn_id"), "at": _when(entry.get("timestamp")),
+                        "message": str(error.get("message") or ""), "signed_out": _signed_out(error.get("codex_error_info"))})
+    return out, offset + complete
+
+
+def _signed_out(info) -> bool:
+    """Codex's own label: "unauthorized", or a request turned down with 401."""
+    return info == "unauthorized" or (isinstance(info, dict) and any(
+        isinstance(detail, dict) and detail.get("http_status_code") == 401 for detail in info.values()))
 
 
 def _toml(value) -> str:

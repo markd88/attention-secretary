@@ -37,7 +37,8 @@ PRINT_ONLY_FLAGS = {"-p", "--verbose", "--include-partial-messages"}
 PRINT_ONLY_OPTIONS = {"--output-format", "--max-turns"}
 # Claude's folder-trust question, matched on screen text with escapes and spaces removed (wording varies by version).
 CODEX_ERROR = re.compile(r"■\s*(?:unexpected status \d{3}|stream (?:error|disconnected)|error sending request|"
-                         r"You've hit your usage limit|Quota exceeded|exceeded retry limit)[^\r\n]{0,240}", re.I)
+                         r"You['’]ve hit your usage limit|We['’]re currently experiencing high demand|Your access token could not be refreshed|"
+                         r"Quota exceeded|exceeded retry limit)[^\r\n]{0,240}", re.I)
 INTERRUPTED = re.compile(r"Interrupted·Whatshould|Conversationinterrupted", re.I)  # Claude Code / Codex after Esc, spaces removed
 TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Doyoutrustthecontentsofthis(?:directory|folder)|Trustthisfolder\?|Hooksneedreview", re.I)
 # The tool's own sign-in menu: the user chooses right there, and nothing may be typed into it.
@@ -49,6 +50,7 @@ SIGNED_OUT_FOOTER = re.compile(r"Notloggedin·Run/login", re.I)   # under Claude
 # An expired login is never read from the screen: "Please run /login" stays in the conversation after the user signs in
 # again and comes back with every redraw. Claude names the reason when it reports the failed turn (StopFailure).
 LOGIN_ERROR = "authentication_failed"
+CODEX_SIGNED_OUT = re.compile(r"^■\s*(?:unexpected status 401|Your access token could not be refreshed)", re.I)   # when its record is silent
 LOGIN_RETRY = 600.0   # seconds a signed-out session is left alone before a waiting message is tried again
 MENU_AFTER_COMMAND = 10.0   # once a session has answered, the menu only opens right after the user's /login
 SECRETARY = "secretary"
@@ -122,6 +124,10 @@ class Terminal:
         self.turns = 0
         self.prompted = False  # has anyone (user or Host) submitted a message yet
         self.failures = 0  # turns in a row that ended on a model-service error (reset by a normal end)
+        self.codex_env, self.cwd = None, None  # Codex: where it keeps its sessions, and the folder this one works in
+        self.codex_record, self.codex_offset, self.codex_looked_at = None, 0, 0.0   # its own session record, read up to here
+        self.screen_error = None  # (text, when): an error line on screen its record should confirm
+        self.failed_at = 0.0  # when a turn last counted as failed
         self.ended_early = False  # the turn for the last submission already failed before its start was read
         self.inflight: list[str] = []  # event IDs typed in, finished only when the Stop hook confirms the turn
         self.injected: list[str] = []  # Host-typed texts (whitespace-normalized) not yet seen as a submitted prompt
@@ -391,6 +397,7 @@ class TerminalManager:
         terminal = Terminal(key, title, request, process, master, hook_file, str(home))
         terminal.session_id = session
         terminal.codex_hooks = hooks is not None
+        terminal.codex_env, terminal.cwd = env, Path(spec.cwd)
         self._refresh_lease(terminal, insert=True)
         return terminal
 
@@ -420,7 +427,7 @@ class TerminalManager:
                 continue
             self._drain(terminal)
             self._read_hooks(terminal)
-            if self._turn_ended_without_hook(terminal):
+            if self._codex_turn_failed(terminal) or self._turn_ended_without_hook(terminal):
                 self._read_hooks(terminal)
             self._compact_hook_log(terminal)
             if terminal.process.poll() is not None:
@@ -434,6 +441,51 @@ class TerminalManager:
                 self._refresh_lease(terminal)
                 self._retry_submit(terminal)
                 self._maybe_close(terminal)
+
+    def _codex_record(self, terminal):
+        """This Codex session's own record, once it can be told which one it is."""
+        if getattr(terminal, "codex_env", None) is None:
+            return None
+        from attention.agents import codex
+        current = terminal.codex_record
+        if current is not None and terminal.session_id in (None, codex.session_id_of(current)):
+            return current
+        if time.time() - terminal.codex_looked_at < 1.0:
+            return None
+        terminal.codex_looked_at = time.time()
+        if terminal.session_id:
+            found = codex.session_file(terminal.codex_env, terminal.session_id)
+        else:
+            taken = {t.session_id for t in self.terminals.values() if t is not terminal and t.session_id}
+            found = codex.new_session(terminal.codex_env, terminal.cwd, terminal.opened_at - 1.0, taken)
+        if found is not None:
+            terminal.codex_record, terminal.codex_offset = found, 0
+            if not terminal.session_id:
+                terminal.session_id = codex.session_id_of(found)
+                self._record_session(terminal)
+        return found
+
+    def _codex_turn_failed(self, terminal) -> bool:
+        """Codex tells nobody when a turn fails; its record does. Passed on as the report Claude would have sent."""
+        if getattr(terminal, "tool", "claude") != "codex" or getattr(terminal, "codex_env", None) is None:
+            return False
+        if terminal.idle:
+            terminal.screen_error = None
+            return False
+        from attention.agents import codex
+        record = self._codex_record(terminal)
+        if record is not None:
+            failed, terminal.codex_offset = codex.failed_turns(record, terminal.codex_offset)
+            since = max(terminal.opened_at, terminal.failed_at)   # history, or a turn already counted from the screen
+            for turn in failed[-1:]:
+                if turn["at"] > since:
+                    terminal.screen_error = None
+                    return self._append_report(terminal, "StopFailure", turn_id=turn["turn_id"],
+                                               error=LOGIN_ERROR if turn["signed_out"] else turn["message"])
+        if terminal.screen_error and time.time() - terminal.screen_error[1] > CODEX_RECORD_GRACE:
+            text, terminal.screen_error = terminal.screen_error[0], None
+            self._turn_failed(terminal, text)
+        return False
 
     def _turn_ended_without_hook(self, terminal) -> bool:
         """A turn whose Stop hook never reported (it once hung for over ten minutes) would look busy for ever. Claude's
@@ -457,7 +509,14 @@ class TerminalManager:
 
     def _append_stop(self, terminal) -> bool:
         """End the turn as if its tool had reported it; a late report of the same turn is then ignored."""
-        line = json.dumps({"hook_event_name": "Stop", "session_id": terminal.session_id, "attention_fallback": True})
+        if not self._append_report(terminal, "Stop"):
+            return False
+        terminal.skip_late_stop = True
+        return True
+
+    @staticmethod
+    def _append_report(terminal, kind, **more) -> bool:
+        line = json.dumps({"hook_event_name": kind, "session_id": terminal.session_id, "attention_fallback": True, **more})
         try:
             fd = os.open(terminal.hook_file, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
             try:
@@ -466,7 +525,6 @@ class TerminalManager:
                 os.close(fd)
         except OSError:
             return False
-        terminal.skip_late_stop = True
         return True
 
     def _find_transcript(self, terminal):
@@ -520,8 +578,10 @@ class TerminalManager:
             recent = bytes(getattr(terminal, "error_tail", b"")) + chunk
             error = CODEX_ERROR.search(recent.decode("utf-8", "replace")) if not terminal.idle else None
             terminal.error_tail = b"" if error or terminal.idle else recent[-600:]   # idle output never counts
-            if error:
+            if error and getattr(terminal, "codex_env", None) is None:
                 self._turn_failed(terminal, error.group(0))
+            elif error:   # its own record is about to say the same, with the reason (it may not be found yet)
+                terminal.screen_error = (error.group(0), time.time())
         if getattr(terminal, "tool", "claude") == "codex":
             from attention.agents.codex import TERMINAL_QUERIES
             for query, answer in TERMINAL_QUERIES:
@@ -534,7 +594,7 @@ class TerminalManager:
         terminal.last_activity = time.time()
         text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\s", "", chunk.decode("utf-8", "replace"))
         terminal._tail = (terminal._tail + text)[-400:]
-        if hasattr(terminal, "awaiting_login") and self._observe_login(terminal):
+        if hasattr(terminal, "answered") and self._observe_login(terminal):
             pass
         elif TRUST_QUESTION.search(terminal._tail):
             if getattr(terminal, "awaiting_login", False):
@@ -700,6 +760,8 @@ class TerminalManager:
             failed = payload.get("hook_event_name") == "StopFailure"
             if payload.get("hook_event_name") != "Stop" and not failed:
                 continue
+            if terminal.session_id is None and self._side_session(terminal, payload.get("session_id")):
+                continue
             if terminal.session_id is not None and payload.get("session_id") != terminal.session_id:
                 continue
             if payload.get("turn_id"):
@@ -735,6 +797,14 @@ class TerminalManager:
                 if self.on_turn_end:
                     self.on_turn_end(terminal, payload)
 
+    def _side_session(self, terminal, session_id) -> bool:
+        """Codex names a new task in a side session of its own, whose end is reported first. It keeps no record."""
+        if getattr(terminal, "codex_env", None) is None or self._codex_record(terminal) is not None:
+            return False   # (with the record found, the ID is known and the check that follows decides)
+        from attention.agents import codex
+        return (codex.sessions_dir(terminal.codex_env).is_dir()
+                and codex.session_file(terminal.codex_env, str(session_id or "")) is None)
+
     def _turn_failed(self, terminal, error):
         """A turn ended on a model-service error (Claude's StopFailure, Codex's ■ line): it didn't handle what it was
         given. Host messages aren't crossed off: the secretary is asked about them again later (routine checks are
@@ -742,7 +812,8 @@ class TerminalManager:
         terminal.idle = True
         terminal.ended_early = True   # its start may still be unread in the hook log
         terminal.failures += 1
-        if error == LOGIN_ERROR:
+        terminal.failed_at = time.time()
+        if error == LOGIN_ERROR or CODEX_SIGNED_OUT.search(error):
             self._signed_out(terminal)
         pause = min(FAILURE_PAUSE_CAP, self.failure_pause * 2 ** (terminal.failures - 1))
         terminal.retry_after = time.time() + pause
@@ -1127,6 +1198,7 @@ def _hook_config(hook_file: Path) -> list:
     return [{"hooks": [{"type": "command", "command": shlex.quote(str(_hook_script(hook_file))), "timeout": HOOK_TIMEOUT}]}]
 
 
+CODEX_RECORD_GRACE = 5.0  # seconds an error line on Codex's screen waits for its record to give the reason
 FAILURE_PAUSE_CAP = 600  # longest wait after failed turns in a row before Host messages are tried again
 TURN_END_GRACE = 90  # seconds of quiet after a final answer before Claude's record is trusted over a missing hook
 
