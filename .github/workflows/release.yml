@@ -51,7 +51,12 @@ jobs:
           cd dist
           ditto -c -k --keepParent Attention.app "Attention-$version-macos-${{ matrix.arch }}.zip"
           mkdir dmg && cp -R Attention.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname Attention -srcfolder dmg -ov -format UDZO "Attention-$version-macos-${{ matrix.arch }}.dmg"
+          # GitHub's Macs sometimes answer "Resource busy" here for a moment.
+          for try in 1 2 3 4 5; do
+            hdiutil create -volname Attention -srcfolder dmg -ov -format UDZO "Attention-$version-macos-${{ matrix.arch }}.dmg" && break
+            [ "$try" -lt 5 ] || exit 1
+            sleep 10
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: attention-${{ matrix.arch }}
