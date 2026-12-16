@@ -225,9 +225,10 @@ def test_codex_first_host_can_switch_to_a_later_desktop_claude(case, tmp_path, m
         cli.chmod(0o700)
         assert host.recheck_tools() == {"codex": True, "claude": True}
         host.set_task_tool(USER, "claude")
-        assert wait_for(lambda: not old.alive(), host)
-        tick(host)
-        assert wait_for(lambda: "READY" in screen(host), host)
+        def reopened():                                    # the old one may still be exiting; the Host keeps trying
+            tick(host)
+            return host.terminals.get(SECRETARY) not in (None, old) and "READY" in screen(host)
+        assert wait_for(reopened, host)
         terminal = host.terminals.get(SECRETARY)
         assert terminal.tool == "claude" and Path(terminal.process.args[0]) == cli
         assert any(e.kind == "secretary.handoff" for e in host.store.pending())

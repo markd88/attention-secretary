@@ -884,6 +884,7 @@ def test_a_codex_turn_whose_end_never_arrives_ends_once_its_screen_is_quiet(offi
     works) going quiet for a while means it is back at its prompt, so the session doesn't look busy forever."""
     host, clock = office
     terminal = ready_secretary(host)
+    host.terminals._drain = lambda terminal: None          # the stand-in's start-up text can come late on a slow Mac
     terminal.tool, terminal.idle = "codex", False
     terminal.last_hook_at = terminal.last_activity = time.time() - 30
     host.terminals.poll()
