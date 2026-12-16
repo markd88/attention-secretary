@@ -157,6 +157,27 @@ def test_the_secretary_closes_a_question_the_user_answered_in_their_own_words(ca
         host.terminals.terminals.clear(); host.store.close()
 
 
+def test_reading_the_users_message_shows_the_questions_still_open(case):
+    """Tried for real 2026-12-15: told "先投 SSRN 吧", the secretary updated the item, citing the message, and never
+    closed the card: nothing in front of it said the question was still on the home page."""
+    host, item, ident, sec, worker, terminal = fixture(case)
+    try:
+        say(host, "帮我看看投哪里")
+        case.clock.advance(5)
+        read = host.handlers()["read_input"]
+        assert "still_open" not in read(sec, "latest")
+        asked = host._item_decision(sec, "先投哪个平台？", {}, item["id"])["decision_id"]
+        assert "still_open" not in read(sec, "latest")                 # said before it was asked: no answer to it
+        case.clock.advance(5)
+        said = say(host, "平台就 SSRN 吧")
+        shown = read(sec, "latest")["still_open"]
+        assert shown["questions"] == [{"decision_id": asked, "question": "先投哪个平台？"}] and "close_question" in shown["note"]
+        host.handlers()["close_question"](sec, asked, "SSRN", [said])
+        assert "still_open" not in read(sec, "latest")
+    finally:
+        host.terminals.terminals.clear(); host.store.close()
+
+
 def test_the_secretary_cannot_close_a_question_without_an_answer_from_the_user(case):
     host, item, ident, sec, worker, terminal = fixture(case)
     try:

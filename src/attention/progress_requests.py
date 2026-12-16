@@ -185,7 +185,7 @@ class ProgressRequests:
                       f"Question: {body['purpose']}\nAnswer using reply_execution_progress with request_id, kind, summary and next_action. "
                       'Report known facts and blockers only; do not start new work or claim user acceptance.')
                 try:
-                    await host.terminals.inject(terminal.key,'〔秘书跟进〕请报告当前进度',note=note)
+                    await host.terminals.inject(terminal.key,'〔秘书跟进〕请报告当前进度',note=note,new_work=False)
                     current=db_row=None
                     with host.store.transaction() as db:
                         db_row=db.execute('SELECT value_json FROM settings WHERE key=?',(PREFIX+body['request_id'],)).fetchone()

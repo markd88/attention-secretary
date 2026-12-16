@@ -846,10 +846,10 @@ class SecretaryCoordinator:
         user_message = "source='user' AND actor_kind='user' AND kind IN ('user.typed','user.message')"
         with self.store.transaction() as connection:
             if event_id == "latest":
-                row = connection.execute(f"SELECT event_id,payload_json FROM inbox_events WHERE {user_message} "
+                row = connection.execute(f"SELECT event_id,payload_json,created_at FROM inbox_events WHERE {user_message} "
                                          "ORDER BY rowid DESC LIMIT 1").fetchone()
             else:
-                row = connection.execute(f"SELECT event_id,payload_json FROM inbox_events WHERE event_id=? AND {user_message}",
+                row = connection.execute(f"SELECT event_id,payload_json,created_at FROM inbox_events WHERE event_id=? AND {user_message}",
                                          (event_id,)).fetchone()
         if not row:
             raise ValueError("This ID is not a stored user input")
@@ -858,8 +858,15 @@ class SecretaryCoordinator:
         if offset > len(text):
             raise ValueError("Input offset exceeds content")
         end = min(len(text), offset + limit)
+        # The secretary reads a message to cite it when acting on it: the moment to see that it also answers a question
+        # still open. Told only in its instructions, it recorded the answer and left the card open.
+        from attention.goals.decisions import open_when_said
+        still_open = open_when_said(self.store, row["created_at"])[:20]
         return {"event_id": event_id, "text": text[offset:end], "total_chars": len(text),
-                "next_offset": end if end < len(text) else None}
+                "next_offset": end if end < len(text) else None,
+                **({"still_open": {"questions": still_open, "note": "The user has not answered these questions yet. If "
+                                   "this message answers one, also close it with close_question; leave the others open."}}
+                   if still_open else {})}
 
     def _create_item(self, context, fields: dict, source_refs: list[str], confirmed_by: str):
         """Add a new item to the user's list, only after the user approved it (follow the attention-intake Skill:

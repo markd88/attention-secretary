@@ -34,29 +34,49 @@ def _pending_questions(connection) -> list[dict]:
     return [row for row in rows if plain_question(json.loads(row["proposal_json"]))]
 
 
-def _close(store, row: dict, answer: dict) -> None:
-    """Record the user's answer, which the secretary already has: it was said to it, so nothing is delivered again."""
+def _close(store, row: dict, answer: dict) -> str:
+    """Record the user's answer, which the secretary already has: it was said to it, so nothing is delivered again.
+    Returns the answer's event, for when the turn it was said in fails after all."""
     with store.transaction() as connection:
         event = DecisionService(store).resolve(row["decision_id"], answer,
                                                ActorContext(kind="user", actor_id="terminal:secretary"), row["payload_hash"])
         connection.execute("UPDATE inbox_events SET state='processed',processed_at=? WHERE event_id=?",
                            (store.clock.now().isoformat(), event.event_id))
+    return event.event_id
 
 
-def answer_from_chat(store, prompt: str) -> str | None:
-    """The user sent a prefilled answer to the secretary: close the question it answers. Returns the closed ID.
-    Questions worded the same are closed one per answer, so none disappears unanswered."""
+def answer_from_chat(store, prompt: str) -> list[str]:
+    """The user sent prefilled answers to the secretary: close the questions they answer. Returns the answers' events.
+    Each start of an answer owns the words up to the next one; with none after it (a card clicked, then another one),
+    its question stays open. Questions worded the same are closed one per answer, so none disappears unanswered.
+    Different ones that start the same once shortened can't be told apart here: the secretary closes the right one."""
     text = " ".join(prompt.split())
     with store.transaction() as connection:
         rows = _pending_questions(connection)
+    starts = {}   # where an answer starts in the text: (its start's length, the questions it could be for)
     for row in rows:
         for language in CHAT_PREFIX:
             prefix = " ".join(chat_prefix(row["question"], language).split())
             at = text.find(prefix)   # not only at the start: the box may have held an unsent draft already
-            if at >= 0:
-                _close(store, row, {"text": text[at + len(prefix):].strip(), "via": "chat"})
-                return row["decision_id"]
-    return None
+            while at >= 0:
+                starts.setdefault(at, (len(prefix), []))[1].append(row)
+                at = text.find(prefix, at + len(prefix))
+    events, closed = [], set()
+    for at, end in zip(sorted(starts), sorted(starts)[1:] + [len(text)]):
+        length, candidates = starts[at]
+        answer = text[at + length:end].strip()
+        candidates = [row for row in candidates if row["decision_id"] not in closed]
+        if answer and candidates and len({row["question"] for row in candidates}) == 1:
+            closed.add(candidates[0]["decision_id"])
+            events.append(_close(store, candidates[0], {"text": answer, "via": "chat"}))
+    return events
+
+
+def open_when_said(store, said_at: str) -> list[dict]:
+    """Questions still on the user's home page that were already asked when the user said something."""
+    with store.transaction() as connection:
+        rows = _pending_questions(connection)
+    return [{"decision_id": row["decision_id"], "question": row["question"]} for row in rows if row["created_at"] <= said_at]
 
 
 def close_answered(store, decision_id: str, answer: str, source_refs: list[str]) -> dict:
@@ -93,8 +113,11 @@ class DecisionService:
         body = encode(proposal)
         digest = hashlib.sha256(body.encode()).hexdigest()
         with self.store.transaction() as connection:
-            existing = connection.execute("SELECT decision_id FROM decisions WHERE goal_id=? AND payload_hash=? AND state='pending'",
-                                          (goal_id, digest)).fetchone()
+            # Asked again word for word: the same card. A different question with the same proposal (often none at all)
+            # is another one; it used to be taken for the first and never reached the user.
+            existing = connection.execute("SELECT decision_id FROM decisions WHERE goal_id=? AND payload_hash=? AND state='pending' "
+                                          "AND (question=? OR NOT ?)",
+                                          (goal_id, digest, question, plain_question(proposal))).fetchone()
             if existing:
                 return existing[0]
             ident = str(uuid4())

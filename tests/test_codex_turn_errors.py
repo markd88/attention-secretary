@@ -28,12 +28,16 @@ def stamp(offset=0.0):
     return datetime.fromtimestamp(time.time() + offset, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+WORDS = "整理报销材料"      # what Attention gave the session first, by which its record is told from others
+
+
 def start_record(home, session, cwd, offset=0.0, source="cli"):
     day = home / "sessions/2026/12/15"
     day.mkdir(parents=True, exist_ok=True)
     path = day / f"rollout-2026-12-15T17-18-01-{session}.jsonl"
     path.write_text(json.dumps({"timestamp": stamp(offset), "type": "session_meta", "payload": {
-        "id": session, "timestamp": stamp(offset), "cwd": str(cwd), "source": source}}) + "\n")
+        "id": session, "timestamp": stamp(offset), "cwd": str(cwd), "source": source}}) + "\n" + json.dumps({"timestamp": stamp(offset), "type": "response_item", "payload": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": WORDS}]}}) + "\n")
     return path
 
 
@@ -51,7 +55,7 @@ def case(office, tmp_path):
     host.terminals.poll()
     terminal.tool, terminal.codex_hooks, terminal.idle, terminal.prompted = "codex", True, False, True
     terminal.codex_env, terminal.cwd = {"CODEX_HOME": str(tmp_path / "codex")}, tmp_path
-    terminal.session_id = OURS
+    terminal.session_id, terminal.first_words = OURS, WORDS
     terminal.last_hook_at = terminal.last_activity = time.time()
     return host, terminal, start_record(tmp_path / "codex", OURS, tmp_path)
 

@@ -39,7 +39,7 @@ def test_concurrent_delivery_and_stop_during_injection_do_not_revive_request(cas
     calls=[]
     async def scenario():
         entered=asyncio.Event();release=asyncio.Event()
-        async def inject(key,line,note):calls.append(key);entered.set();await release.wait()
+        async def inject(key,line,note, **more):calls.append(key);entered.set();await release.wait()
         host.terminals.inject=inject
         first=asyncio.create_task(host.progress_requests.deliver())
         await entered.wait()
@@ -57,7 +57,7 @@ def test_concurrent_delivery_and_stop_during_injection_do_not_revive_request(cas
 def test_generation_change_while_awaiting_injection_is_unconfirmed(case):
     host,item,ident,sec,worker,terminal=fixture(case)
     req=host.progress_requests.ask(sec,ident,'Progress?','generation-race')
-    async def inject(key,line,note):terminal.run_id='new-generation'
+    async def inject(key,line,note, **more):terminal.run_id='new-generation'
     host.terminals.inject=inject
     try:
         asyncio.run(host.progress_requests.deliver())
@@ -93,7 +93,7 @@ def test_pending_scan_has_no_first_page_starvation(case):
 def test_progress_request_reply_sync_is_bound_deduped_and_never_completes(case):
     host,item,ident,sec,worker,terminal=fixture(case)
     calls=[]
-    async def inject(key,line,note):calls.append((key,line,note))
+    async def inject(key,line,note, **more):calls.append((key,line,note))
     host.terminals.inject=inject
     try:
         req=host.progress_requests.ask(sec,ident,'Where are you?','check-1')
@@ -113,7 +113,7 @@ def test_progress_request_reply_sync_is_bound_deduped_and_never_completes(case):
 def test_fast_reply_during_injection_is_not_overwritten(case):
     host,item,ident,sec,worker,terminal=fixture(case)
     req=host.progress_requests.ask(sec,ident,'Progress?','fast')
-    async def inject(key,line,note):host.progress_requests.reply(worker,req['request_id'],'milestone','Halfway')
+    async def inject(key,line,note, **more):host.progress_requests.reply(worker,req['request_id'],'milestone','Halfway')
     host.terminals.inject=inject
     try:
         asyncio.run(host.progress_requests.deliver())
@@ -135,7 +135,7 @@ def test_status_sync_rejects_user_change_after_report(case):
 
 def test_request_crash_timeout_and_wrong_generation_do_not_replay(case):
     host,item,ident,sec,worker,terminal=fixture(case);calls=[]
-    async def inject(key,line,note):calls.append(line);raise OSError('response lost')
+    async def inject(key,line,note, **more):calls.append(line);raise OSError('response lost')
     host.terminals.inject=inject
     try:
         req=host.progress_requests.ask(sec,ident,'Progress?','check-1')

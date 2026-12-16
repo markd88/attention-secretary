@@ -25,7 +25,7 @@ def actionable(host):
             if item["stage"] != "completed" and (item["id"] in questions or item["stage"] == "result_ready"):
                 entry = {"item_id": item["id"], "title": item["title"],
                          "description": questions.get(item["id"]) or item.get("next_action", "")}
-                if item["id"] in chat:
+                if item["id"] in chat and chat[item["id"]] == questions[item["id"]]:   # the one the row shows
                     entry["question"] = chat[item["id"]]
                 waiting_items.append(entry)
     waiting = set()

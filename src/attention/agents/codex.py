@@ -68,9 +68,30 @@ def _when(text) -> float:
         return 0.0
 
 
-def new_session(environment: dict, cwd: Path, since: float, taken=()) -> Path | None:
-    """The record of the session just started in `cwd`, before anything has told us its ID. None when there isn't
-    exactly one it could be: a wrong guess would tie a task to somebody else's session."""
+def _was_told(record: Path, words: str) -> bool:
+    """The session was given these words: its record keeps each message as its own block of text."""
+    wanted = " ".join(words.split())[:400]
+    try:
+        with record.open(encoding="utf-8", errors="replace") as lines:
+            for _, line in zip(range(60), lines):
+                if '"user"' not in line:
+                    continue
+                try:
+                    content = json.loads(line)["payload"].get("content")
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and " ".join(str(block.get("text") or "").split())[:400] == wanted:
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def new_session(environment: dict, cwd: Path, since: float, taken=(), words: str | None = None) -> Path | None:
+    """The record of the session just started in `cwd`, before anything has told us its ID: the one that was given
+    `words`. Being the only one isn't enough, since the user may have just opened their own there. None when there
+    isn't exactly one: a wrong guess would tie a task to somebody else's session."""
     found = []
     days = sorted(sessions_dir(environment).glob("*/*/*"))[-3:]    # only the latest days: sessions are many
     for path in (path for day in days for path in day.glob("rollout-*.jsonl")):
@@ -85,7 +106,8 @@ def new_session(environment: dict, cwd: Path, since: float, taken=()) -> Path | 
         # The terminal app writes "cli" or "vscode" here; a subagent's is an object, and `codex exec` isn't a window.
         if (isinstance(meta, dict) and isinstance(meta.get("source"), str) and meta["source"] != "exec" and meta.get("id") not in taken
                 and _when(meta.get("timestamp")) >= since
-                and os.path.realpath(str(meta.get("cwd"))) == os.path.realpath(cwd)):
+                and os.path.realpath(str(meta.get("cwd"))) == os.path.realpath(cwd)
+                and (words is None or _was_told(path, words))):
             found.append(path)
     return found[0] if len(found) == 1 else None
 
@@ -93,6 +115,27 @@ def new_session(environment: dict, cwd: Path, since: float, taken=()) -> Path | 
 def session_id_of(record: Path) -> str | None:
     match = re.search(r"([0-9a-f]{8}-[0-9a-f-]{27})$", Path(record).stem)
     return match.group(1) if match else None
+
+
+def turn_open(record: Path) -> bool | None:
+    """Whether Codex is still on a turn, from the last start or end in its record. None when it says neither."""
+    try:
+        with Path(record).open("rb") as source:
+            size = source.seek(0, os.SEEK_END)
+            source.seek(max(0, size - 8 * 1024 * 1024))
+            lines = source.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if b'"task_started"' in line or b'"task_complete"' in line or b'"turn_aborted"' in line:
+            try:
+                entry = json.loads(line)
+                kind = entry["payload"].get("type") if entry.get("type") == "event_msg" else None
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if kind in ("task_started", "task_complete", "turn_aborted"):
+                return kind == "task_started"
+    return None
 
 
 def failed_turns(record: Path, offset: int) -> tuple[list[dict], int]:

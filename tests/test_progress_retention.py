@@ -133,7 +133,7 @@ def test_replied_detail_waits_for_secretary_consumption_and_keeps_report(office,
     host, _, ident, secretary, worker, _ = office
     request = host.progress_requests.ask(secretary, ident, "Synthetic progress?", "reply")
 
-    async def inject(key, line, note):
+    async def inject(key, line, note, **more):
         pass
 
     host.terminals.inject = inject

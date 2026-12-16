@@ -42,7 +42,9 @@ CODEX_ERROR = re.compile(r"■\s*(?:unexpected status \d{3}|stream (?:error|disc
 INTERRUPTED = re.compile(r"Interrupted·Whatshould|Conversationinterrupted", re.I)  # Claude Code / Codex after Esc, spaces removed
 TRUST_QUESTION = re.compile(r"Quicksafetycheck|Itrustthisfolder|Doyoutrustthefiles|Doyoutrustthecontentsofthis(?:directory|folder)|Trustthisfolder\?|Hooksneedreview", re.I)
 # The tool's own sign-in menu: the user chooses right there, and nothing may be typed into it.
-LOGIN_MENU = re.compile(r"SigninwithChatGPT|SigninwithDeviceCode|Selectloginmethod", re.I)
+# With its numbered choices, not just its words, which a conversation may well contain.
+LOGIN_MENU = re.compile(r"\d\.(?:SigninwithChatGPT|SigninwithDeviceCode)|Selectloginmethod:?.{0,20}\d\.", re.I)
+UNDER_INPUT = re.compile(r"shift\+tabtocycle|\?forshortcuts", re.I)   # drawn under Claude's input box, so no menu is open
 LOGIN_CLOSED = re.compile(r"Loginsuccessful|Logininterrupted", re.I)
 LOGIN_DONE = re.compile(r"Loginsuccessful", re.I)
 AT_INPUT = re.compile(r"AskCodextodoanything|\?forshortcuts", re.I)
@@ -52,7 +54,7 @@ SIGNED_OUT_FOOTER = re.compile(r"Notloggedin·Run/login", re.I)   # under Claude
 LOGIN_ERROR = "authentication_failed"
 CODEX_SIGNED_OUT = re.compile(r"^■\s*(?:unexpected status 401|Your access token could not be refreshed)", re.I)   # when its record is silent
 LOGIN_RETRY = 600.0   # seconds a signed-out session is left alone before a waiting message is tried again
-MENU_AFTER_COMMAND = 10.0   # once a session has answered, the menu only opens right after the user's /login
+MENU_AFTER_COMMAND = 10.0   # once a session has answered, the menu only opens after the user's /login (or right after another /command)
 SECRETARY = "secretary"
 SUBMIT_GRACE = 15.0   # after an Enter on some text, wait this long for the turn to start before the draft counts as gone
 _NOT_TYPED = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO.|\x1b")
@@ -70,6 +72,16 @@ _TERMINAL_REPLIES = re.compile(rb"(?:\x1b\[[IO]|\x1b\[[?>][0-9;]*c|\x1b\[[0-9]+;
                                rb"|\x1b\[<[0-9]+;[0-9]+;[0-9]+[Mm])+")
 
 
+def _menu_open(terminal) -> bool:
+    """The tool's sign-in menu is on screen (being signed out without it only holds messages for a while)."""
+    return getattr(terminal, "awaiting_login", False) and terminal.login_retry_at == float("inf")
+
+
+def _pressed_enter(data: bytes) -> bool:
+    """An Enter, not a line break inside pasted text."""
+    return b"\r" in _PASTE.sub(b"", data)
+
+
 def _track_draft(terminal, data: bytes) -> None:
     """Follow what the user has typed into the input box, so a Host message never lands in an unsent draft, while
     focus reports, arrow keys and other terminal traffic don't count as a draft (they used to, and then it never
@@ -83,6 +95,8 @@ def _track_draft(terminal, data: bytes) -> None:
             if draft.strip():
                 terminal.submitted_at = time.time()
                 terminal.sent_draft = draft   # what that Enter sent, for a tool with no submit hook
+                if draft.lstrip().startswith("/login"):
+                    terminal.login_asked = True   # typed during a turn, it only opens its menu when that turn ends
             draft = ""
         elif ch in "\x7f\b":
             draft = draft[:-1]
@@ -128,6 +142,10 @@ class Terminal:
         self.codex_record, self.codex_offset, self.codex_looked_at = None, 0, 0.0   # its own session record, read up to here
         self.screen_error = None  # (text, when): an error line on screen its record should confirm
         self.failed_at = 0.0  # when a turn last counted as failed
+        self.sent_at = 0.0  # when something was last sent to it: an error from before that is about an earlier turn
+        self.first_words = None  # the first thing said here, by which its record is told from others in the folder
+        self.answers: list[str] = []  # events of question cards this turn's message answered, until the turn is over
+        self.login_asked = False  # the user sent /login and its menu hasn't shown yet
         self.ended_early = False  # the turn for the last submission already failed before its start was read
         self.inflight: list[str] = []  # event IDs typed in, finished only when the Stop hook confirms the turn
         self.injected: list[str] = []  # Host-typed texts (whitespace-normalized) not yet seen as a submitted prompt
@@ -233,6 +251,8 @@ class TerminalManager:
                                     role=request.role, pid=terminal.process.pid, user=bool(user_initiated))
         if launch:
             terminal.prompted, terminal.idle = True, False  # it starts working on the prompt right away
+            terminal.first_words = launch["prompt"]
+            self._turn_by(terminal, user=False)   # handed over by the Host, as when it is typed in (inject)
         if first_message:
             terminal.queue.append(first_message)
         terminal.user_engaged = user_initiated and request.role == "worker"
@@ -455,9 +475,12 @@ class TerminalManager:
         terminal.codex_looked_at = time.time()
         if terminal.session_id:
             found = codex.session_file(terminal.codex_env, terminal.session_id)
+        elif not terminal.first_words or terminal.awaiting_trust or terminal.awaiting_login:
+            return None   # nothing has reached it yet, so any session in this folder is somebody else's
         else:
             taken = {t.session_id for t in self.terminals.values() if t is not terminal and t.session_id}
-            found = codex.new_session(terminal.codex_env, terminal.cwd, terminal.opened_at - 1.0, taken)
+            found = codex.new_session(terminal.codex_env, terminal.cwd, terminal.opened_at - 1.0, taken,
+                                      words=terminal.first_words)
         if found is not None:
             terminal.codex_record, terminal.codex_offset = found, 0
             if not terminal.session_id:
@@ -476,7 +499,8 @@ class TerminalManager:
         record = self._codex_record(terminal)
         if record is not None:
             failed, terminal.codex_offset = codex.failed_turns(record, terminal.codex_offset)
-            since = max(terminal.opened_at, terminal.failed_at)   # history, or a turn already counted from the screen
+            # Not history, a turn already counted from the screen, or one that was over before the latest message.
+            since = max(terminal.opened_at, terminal.failed_at, terminal.sent_at)
             for turn in failed[-1:]:
                 if turn["at"] > since:
                     terminal.screen_error = None
@@ -484,18 +508,29 @@ class TerminalManager:
                                                error=LOGIN_ERROR if turn["signed_out"] else turn["message"])
         if terminal.screen_error and time.time() - terminal.screen_error[1] > CODEX_RECORD_GRACE:
             text, terminal.screen_error = terminal.screen_error[0], None
-            self._turn_failed(terminal, text)
+            if record is None or not codex.turn_open(record):   # still on it: an old line, drawn again
+                self._turn_failed(terminal, text)
         return False
 
     def _turn_ended_without_hook(self, terminal) -> bool:
         """A turn whose Stop hook never reported (it once hung for over ten minutes) would look busy for ever. Claude's
         own record says when a turn is over: its last message is a final answer and nothing came after. After a quiet
-        while, end the turn as if the hook had reported it; a late report of the same turn is then ignored. Codex has no
-        such record; a screen that stopped changing does the same job (see below)."""
+        while, end the turn as if the hook had reported it; a late report of the same turn is then ignored. Codex's record
+        says it too; while that can't be found, a screen that stopped changing does the same job (see below)."""
         now = time.time()
+        if getattr(terminal, "awaiting_trust", False) or _menu_open(terminal):
+            return False   # quiet because it waits for the user on a menu: nothing has been answered
         if (getattr(terminal, "tool", "claude") == "codex" and not terminal.idle and terminal.prompted
                 and now - terminal.last_hook_at >= TURN_END_GRACE and now - terminal.last_activity >= TURN_END_GRACE):
             # Codex's screen counts the seconds while it works; a screen quiet this long is sitting at its prompt.
+            if now - terminal.fallback_checked_at < 30:
+                return False
+            terminal.fallback_checked_at = now
+            record = self._codex_record(terminal)
+            if record is not None:
+                from attention.agents.codex import turn_open
+                if turn_open(record):
+                    return False
             return self._append_stop(terminal)
         if (terminal.idle or not terminal.prompted or getattr(terminal, "tool", "claude") != "claude" or not terminal.session_id
                 or now - terminal.last_hook_at < TURN_END_GRACE or now - terminal.fallback_checked_at < 30):
@@ -608,15 +643,16 @@ class TerminalManager:
         """Follow the sign-in menu and the signed-out footer on screen. True when the screen's end was used up."""
         tail = terminal._tail
         menu = None
-        if not terminal.answered or (time.time() - terminal.last_user_input < MENU_AFTER_COMMAND
+        if not terminal.answered or terminal.login_asked or (time.time() - terminal.last_user_input < MENU_AFTER_COMMAND
                                      and getattr(terminal, "sent_draft", "").startswith(("/", "\x00"))):
             menu = next(reversed(list(LOGIN_MENU.finditer(tail))), None)
-        if menu and not LOGIN_CLOSED.search(tail, menu.end()):
+        if menu and not LOGIN_CLOSED.search(tail, menu.end()) and not UNDER_INPUT.search(tail, menu.end()):
+            terminal.login_asked = False
             terminal.awaiting_login, terminal.login_retry_at, terminal._tail = True, float("inf"), ""
             terminal.user_draft_pending = False   # the /login that opened it went through
             return True
         if terminal.awaiting_login:
-            menu_open = terminal.login_retry_at == float("inf")
+            menu_open = _menu_open(terminal)
             if LOGIN_DONE.search(tail) or (menu_open and AT_INPUT.search(tail) and not SIGNED_OUT_FOOTER.search(tail)):
                 self._signed_in(terminal)
                 terminal._tail = ""
@@ -632,19 +668,21 @@ class TerminalManager:
     @staticmethod
     def _signed_out(terminal):
         """Leave it to the user for a while; then one waiting message is tried, since they may have signed in elsewhere."""
+        menu_open = _menu_open(terminal)
         terminal.awaiting_login = terminal.login_failed = True
-        terminal.login_retry_at = time.time() + LOGIN_RETRY
+        if not menu_open:   # (with the menu open, nothing is typed until it is closed)
+            terminal.login_retry_at = time.time() + LOGIN_RETRY
 
     @staticmethod
     def _signed_in(terminal):
-        terminal.awaiting_login = terminal.login_failed = False
+        terminal.awaiting_login = terminal.login_failed = terminal.login_asked = False
         terminal.signed_in_here = True
+        terminal.retry_after = 0.0   # what it waited for is settled
 
     def _login_menu_closed(self, terminal):
+        terminal.awaiting_login = False
         if terminal.login_failed:
             self._signed_out(terminal)
-        else:
-            terminal.awaiting_login = False
 
     def _drain(self, terminal):
         while True:
@@ -732,8 +770,8 @@ class TerminalManager:
                 continue
             if payload.get("hook_event_name") == "UserPromptSubmit":
                 terminal.waiting_on_user = False
-                terminal.skip_late_stop = False
-                if getattr(terminal, "awaiting_login", False) and terminal.login_retry_at == float("inf"):
+                terminal.skip_late_stop = terminal.login_asked = False
+                if _menu_open(terminal):
                     self._login_menu_closed(terminal)   # a message went in, so no menu is open
                 # A turn really started, unless its failure (Codex's ■ line, read from the screen) came in first.
                 terminal.idle = terminal.ended_early
@@ -760,7 +798,7 @@ class TerminalManager:
             failed = payload.get("hook_event_name") == "StopFailure"
             if payload.get("hook_event_name") != "Stop" and not failed:
                 continue
-            if terminal.session_id is None and self._side_session(terminal, payload.get("session_id")):
+            if terminal.session_id is None and not payload.get("attention_fallback") and self._side_session(terminal, payload.get("session_id")):
                 continue
             if terminal.session_id is not None and payload.get("session_id") != terminal.session_id:
                 continue
@@ -790,12 +828,23 @@ class TerminalManager:
                 terminal.session_id = payload["session_id"]
                 self._record_session(terminal)
             if not failed:
-                terminal.failures = 0
-                terminal.answered = True
-                if getattr(terminal, "awaiting_login", False):   # it answered, so it is signed in
-                    self._signed_in(terminal)
+                self._answers_settled(terminal, failed=False)
+                terminal.failures, terminal.retry_after = 0, 0.0
+                if not payload.get("attention_fallback"):   # its own word that it answered, so it is signed in
+                    terminal.answered = True
+                    if getattr(terminal, "awaiting_login", False):
+                        self._signed_in(terminal)
                 if self.on_turn_end:
                     self.on_turn_end(terminal, payload)
+
+    def _answers_settled(self, terminal, failed):
+        """The turn that carried answers to question cards is over. Those cards are closed, so if it failed the answers
+        go back in the queue: otherwise nothing would ever bring them up again."""
+        answers, terminal.answers = getattr(terminal, "answers", []), []
+        if failed and answers:
+            with self.host.store.transaction() as connection:
+                for ident in answers:
+                    connection.execute("UPDATE inbox_events SET state='pending',claimed_by=NULL,processed_at=NULL WHERE event_id=?", (ident,))
 
     def _side_session(self, terminal, session_id) -> bool:
         """Codex names a new task in a side session of its own, whose end is reported first. It keeps no record."""
@@ -813,6 +862,7 @@ class TerminalManager:
         terminal.ended_early = True   # its start may still be unread in the hook log
         terminal.failures += 1
         terminal.failed_at = time.time()
+        self._answers_settled(terminal, failed=True)
         if error == LOGIN_ERROR or CODEX_SIGNED_OUT.search(error):
             self._signed_out(terminal)
         pause = min(FAILURE_PAUSE_CAP, self.failure_pause * 2 ** (terminal.failures - 1))
@@ -845,6 +895,7 @@ class TerminalManager:
                                     closing_secs=round(time.monotonic() - terminal.closing_since, 2)
                                     if terminal.closing_since is not None else None)
         terminal.process = None
+        self._answers_settled(terminal, failed=not terminal.idle)   # closed in the middle of the turn that had them
         if terminal.inflight:
             if terminal.delivery_id:
                 self.deliveries.recover({t.run_id for t in self.terminals.values() if t.alive()})
@@ -949,7 +1000,7 @@ class TerminalManager:
             raise ValueError("Terminal input delivery unknown; verify before entering it again") from None
         if reply_only:
             return
-        if getattr(terminal, "awaiting_login", False) and terminal.login_retry_at == float("inf"):
+        if _menu_open(terminal):
             terminal.user_draft_pending = False
             return  # typing on the sign-in menu is not a message to the agent
         if terminal.awaiting_trust:
@@ -959,19 +1010,24 @@ class TerminalManager:
             return
         if getattr(terminal, "tool", "claude") == "codex" and not getattr(terminal, "codex_hooks", False):
             # No submit hook: real text typed before an Enter starts a turn; notify ends it.
-            before = data.split(b"\r")[0] if b"\r" in data else data
+            entered = _pressed_enter(data)
+            body = _PASTE.sub(lambda m: m.group(1).replace(b"\r", b" "), data)
+            before = body.split(b"\r")[0]
             visible = re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b.|[\x00-\x1f\x7f]", b"", before)
             terminal.typed = (terminal.typed + visible.decode("utf-8", "replace"))[-200:]
-            if b"\r" in data:
+            if entered:
                 # A /command (/model, /status…) opens a menu or changes a setting; it is not a turn for the model.
                 if terminal.typed.strip() and not terminal.typed.lstrip().startswith("/"):
                     terminal.idle = False
                     self._turn_by(terminal, user=True)
                     # Keep their words as the hook would (\x00 stands for text recalled with Up, which isn't visible).
-                    self._record_prompt(terminal, getattr(terminal, "sent_draft", "").replace("\x00", ""), host_typed=False)
+                    words, terminal.sent_draft = getattr(terminal, "sent_draft", "").replace("\x00", ""), ""
+                    terminal.first_words = getattr(terminal, "first_words", None) or words or None
+                    self._record_prompt(terminal, words, host_typed=False)
                 terminal.typed, terminal.user_draft_pending = "", False
-        if b"\r" in data:
+        if _pressed_enter(data):
             terminal.ended_early = False
+            terminal.sent_at = time.time()
             # Not "busy" yet: an Enter may submit nothing (empty line, a /command, a menu choice). Claude's
             # UserPromptSubmit hook marks the turn as started.
             terminal.prompted = True
@@ -996,7 +1052,7 @@ class TerminalManager:
             return
         from attention.goals.decisions import answer_from_chat
         try:
-            answer_from_chat(self.host.store, text)
+            terminal.answers = getattr(terminal, "answers", []) + answer_from_chat(self.host.store, text)
         except (OSError, ValueError):
             pass
 
@@ -1055,7 +1111,7 @@ class TerminalManager:
         # A fresh session is waiting for its first prompt; afterwards only the Stop hook marks it idle.
         return None if terminal.idle or not terminal.prompted else "busy"
 
-    async def inject(self, key, text, event_ids=(), note: str | None = None):
+    async def inject(self, key, text, event_ids=(), note: str | None = None, new_work=True):
         """Type `text` in and submit it. With `note`, the screen shows only `text` (keep it one short line) and
         Claude receives `note` as hidden context when the prompt is submitted."""
         terminal = self.get(key)
@@ -1066,8 +1122,10 @@ class TerminalManager:
         if note:
             terminal.host_delivery_id = _pending_note(terminal, text, note)
         events_of(self.host).record("inject", key=key, events=len(event_ids), chars=len(text), note=bool(note))
-        self._turn_by(terminal, user=False)   # the Host hands a worker new work: its result waits for the user again
-        terminal.prompted = True
+        if new_work:   # the Host hands a worker new work: its result waits for the user again (asking how it goes doesn't)
+            self._turn_by(terminal, user=False)
+        terminal.prompted, terminal.sent_at = True, time.time()
+        terminal.first_words = getattr(terminal, "first_words", None) or text
         terminal.inflight.extend(event_ids)
         self.deliveries.phase(terminal.delivery_id, "sending", terminal.host_delivery_id)
         terminal.injected = (terminal.injected + [" ".join(text.split())])[-20:]
