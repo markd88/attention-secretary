@@ -346,6 +346,24 @@ def test_unknown_hook_does_not_finish_a_turn(office):
     assert terminal.session_id != "wrong"
 
 
+def test_a_background_notice_starts_a_turn_without_touching_what_the_user_is_typing(office):
+    """Claude Code goes on by itself when a background command finishes; a message without text is still the user's."""
+    host, clock = office
+    tick(host)
+    assert wait_for(lambda: "READY" in screen(host), host)
+    terminal = host.terminals.get(SECRETARY)
+    def submit(prompt):
+        terminal.idle, terminal.user_draft_pending = True, True
+        with open(terminal.hook_file, "a") as stream:
+            stream.write(json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": prompt}) + "\n")
+        host.terminals._read_hooks(terminal)
+        return terminal.idle, terminal.user_draft_pending
+    before = typed(host)
+    assert submit("<task-notification>\n<status>completed</status>\n</task-notification>") == (False, True)
+    assert typed(host) == before
+    assert submit("") == (False, False)
+
+
 def test_only_the_user_can_type_or_close(office):
     host, clock = office
     tick(host)

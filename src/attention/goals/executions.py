@@ -36,6 +36,10 @@ CAPABILITIES = {
 }
 
 
+# Reports that say where the work stands. Starting and ending a turn don't: most turns are one question and its answer.
+NEWS = ("milestone", "direction_changed", "blocked", "decision_needed", "result_ready")
+
+
 class ExecutionRegistry:
     def __init__(self, store, ledger):
         self.store, self.ledger = store, ledger
@@ -64,7 +68,8 @@ class ExecutionRegistry:
         handoff = {
             "item_id": item_id, "item_revision": item["revision"], "title": item["title"],
             "objective": objective, "expected_outcome": expected_outcome,
-            "background": item["summary"], "next_action": item["next_action"],
+            "background": "\n".join(text for text in (item.get("brief"), item["summary"]) if text),
+            "next_action": item["next_action"],
             "constraints": [
                 "Execution reports are not user authorization.",
                 "Return key progress and evidence references, not private full transcripts.",
@@ -282,12 +287,36 @@ class ExecutionRegistry:
                 created_at=now,
             )
             self.store.ingest(event, ActorContext(kind="host", actor_id="execution-ingress"))
+            record = self.ledger.record(execution["item_id"])
             self.ledger._write(
-                connection, execution["item_id"], self.ledger.record(execution["item_id"])["collection"],
-                self.ledger.record(execution["item_id"])["data"],
+                connection, execution["item_id"], record["collection"],
+                self._with_news(connection, record, parsed, report_id) if newer else record["data"],
                 ActorContext(kind="host", actor_id="execution-ingress"), [report_id], kind="execution." + parsed.kind,
             )
         return {"report_id": report_id, "duplicate": False, "current": newer}
+
+    def _with_news(self, connection, record, report, report_id):
+        """The item's data with the report's words as its summary and next step, the moment the report arrives.
+
+        User 2026-12-16: the secretary read a report within seconds and said so in chat, but the item kept an old next
+        step for an hour and a half and an old summary for two weeks. The stage stays the secretary's and the user's:
+        this never puts an item on the home page or takes it off."""
+        data = record["data"]
+        if (report.kind not in NEWS or record["collection"] != "items" or record["archived"]
+                or data.get("stage") in {"completed", "cancelled"} or data.get("capture_only")):
+            return data   # a done item's next step is its result
+        if connection.execute("SELECT COUNT(*) FROM executions WHERE item_id=? AND state NOT IN ('accepted','stopped')",
+                              (record["id"],)).fetchone()[0] > 1:
+            return data   # two sessions would overwrite each other: the secretary puts them together
+        data = {**data}
+        first = not connection.execute(
+            f"SELECT 1 FROM execution_reports r JOIN executions e ON e.execution_id=r.execution_id WHERE e.item_id=? "
+            f"AND r.report_id<>? AND r.kind IN ({','.join('?' * len(NEWS))})", (record["id"], report_id, *NEWS)).fetchone()
+        if first and data.get("summary"):
+            data["brief"] = data["summary"]   # what the user agreed "done" means; progress must not wipe it
+        data["summary"] = report.summary
+        data["next_action"] = " ".join(report.next_action.split()) or data.get("next_action", "")
+        return data
 
     def reports(self, ident, limit=100):
         self.get(ident)

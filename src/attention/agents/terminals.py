@@ -184,6 +184,15 @@ class Terminal:
         return self.process is not None and self.closing_since is None and self.process.poll() is None
 
 
+# Claude Code submits "a background command finished" through the same hook as a typed message.
+_NOTICE = re.compile(r"<task-notification>.*?</task-notification>", re.S)
+
+
+def _own_words(prompt) -> str:
+    """A submitted prompt without Claude Code's own background notices: empty when the user wrote none of it."""
+    return _NOTICE.sub("", prompt).strip() if isinstance(prompt, str) else ""
+
+
 class TerminalManager:
     def __init__(self, host):
         self.host = host
@@ -780,7 +789,10 @@ class TerminalManager:
                 receipt = (terminal.host_delivery_id is not None
                            and payload.get("attention_delivery_id") == terminal.host_delivery_id)
                 host_typed = exact or receipt
-                if not host_typed:   # the user's own message started a turn: no draft, and no Enter left to wait for
+                # A notice says nothing about what the user is typing: a draft stays a draft.
+                notice = (not host_typed and bool(_NOTICE.search(str(payload.get("prompt", ""))))
+                          and not _own_words(payload.get("prompt")))
+                if not host_typed and not notice:   # the user's own message: no draft, and no Enter left to wait for
                     terminal.user_draft_pending, terminal.submitted_at = False, 0.0
                 if isinstance(payload.get("session_id"), str):
                     terminal.session_id = payload["session_id"]
@@ -791,7 +803,8 @@ class TerminalManager:
                     terminal.host_delivery_id = None
                 self._record_prompt(terminal, payload.get("prompt"), host_typed)
                 terminal.turn_started = time.time()
-                events_of(self.host).record("turn_start", key=terminal.key, by="host" if host_typed else "user")
+                events_of(self.host).record("turn_start", key=terminal.key,
+                                            by="host" if host_typed else "notice" if notice else "user")
                 continue
             # StopFailure: the turn ended on an API error (e.g. the gateway was unreachable). It is over all the same;
             # without it the session would look busy forever. What it was given is not replayed (it may have acted).
@@ -1065,7 +1078,8 @@ class TerminalManager:
         if text in terminal.injected:
             terminal.injected.remove(text)
             return
-        if host_typed or not text:
+        prompt = _own_words(prompt)
+        if host_typed or not prompt:   # a notice goes on with whoever's turn it was
             return
         self._turn_by(terminal, user=True)
         self._answer_question(terminal, prompt)

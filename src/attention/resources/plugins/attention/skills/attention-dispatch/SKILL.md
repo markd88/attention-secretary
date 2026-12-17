@@ -68,8 +68,11 @@ one (move_task_to_tool, on their own word).
 
 - When an execution finishes a turn, the Host tells you with its last message; decide whether to follow up, close
   the loop or ask the user.
-- For a current single-executor report, use sync_execution_status(execution_id, report_id) to maintain the task
-  summary, next step and progress/waiting/result-ready status. It never marks user acceptance.
+- The Host puts each report's summary and next step on the item as it arrives, also while the user is working in the
+  task themself. Read them: when the next step is unclear, wrong, or lacks the document to open, fix it with
+  update_item; saying it in chat does not change the item. What "done" means is kept in the item's brief.
+- The Host leaves the stage alone: for a current single-executor report, use sync_execution_status(execution_id,
+  report_id) to set progress/waiting/result-ready. It never marks user acceptance.
 - Read fresh reports first. If a live task has gone quiet or is unclear, use request_execution_progress with one
   bounded question and a stable request_key; the Host queues it until idle, limits frequency and never starts a
   stopped session. Read progress_requests in get_execution for replies; don't retry an uncertain request

@@ -236,6 +236,6 @@ class ProgressRequests:
             if state=='result_ready' and host.user_turn(execution_id):state='in_progress'
             if item['stage']=='result_ready' and state=='in_progress':return {'updated':False,'reason':'Result awaiting review is not reset by routine progress'}
             data=host.ledger.record(item['id'])['data']
-            data.update(summary=report['summary'],next_action=report.get('next_action',''),status_report_id=report_id,stage=state)
+            data.update(summary=report['summary'],next_action=' '.join(report.get('next_action','').split()) or item['next_action'],status_report_id=report_id,stage=state)
             host.ledger._write(db,item['id'],'items',data,host._actor(context),[report_id],item['revision'],kind='execution.status_synced')
             return {'updated':True,'item':host.ledger.item(item['id']),'report_id':report_id}
