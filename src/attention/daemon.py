@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
+import logging
 import os
 from pathlib import Path
 import plistlib
@@ -102,6 +103,10 @@ def build_host(paths, settings, profile=None, *, user_claude=None):
     from attention import i18n
     # Freeze the first-run choice too: otherwise its next launch would look like a pre-i18n Chinese install.
     i18n.save(store, i18n.load(store))
+    try:
+        host.memory.move_in()
+    except Exception:   # noqa: BLE001 - older notes are nice to have; they never keep the service from starting
+        logging.getLogger(__name__).exception("Could not move older notes into the memory files")
     if user_claude is not None:
         from attention.agents.preflight import CodexPreflight, Preflight, ToolPreflight
         host.preflight = ToolPreflight(Preflight(user_claude, paths.workspace_root(), clock=clock),

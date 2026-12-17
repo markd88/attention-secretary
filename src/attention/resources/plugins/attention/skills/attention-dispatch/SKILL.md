@@ -39,7 +39,7 @@ create_execution with `requested_by` = that message. Right after you offer, call
   - a new item: in its draft (attention-intake), one line **先做第一步**;
   - a routine check: collect not-started items that qualify (at most three) into one question in the check result,
     e.g. "这几件我可以先做第一步：研究 agent 工具（列出 5 个工具和接入方式）、Trine CPT（列出要补的文件）。要先做哪几件？"
-    Offer an item at most once: note it in your checkpoint, and don't offer it again unless the user brings it up
+    Offer an item at most once (offer_first_step records it), and don't offer it again unless the user brings it up
     or the item changes. With nothing to offer, the check stays silent as usual.
 - On yes: create_execution with `requested_by`, a self-contained brief (the question or task, what the user cares
   about, what a useful result looks like) and, for research, "只调研和整理，不做对外动作，结论写成文档用 save_draft
@@ -70,7 +70,8 @@ one (move_task_to_tool, on their own word).
   the loop or ask the user.
 - The Host puts each report's summary and next step on the item as it arrives, also while the user is working in the
   task themself. Read them: when the next step is unclear, wrong, or lacks the document to open, fix it with
-  update_item; saying it in chat does not change the item. What "done" means is kept in the item's brief.
+  update_item; saying it in chat does not change the item. What "done" means is kept in the item's brief; what the
+  user decided and what was found out is in the item's memory file (read_memory with its item ID).
 - The Host leaves the stage alone: for a current single-executor report, use sync_execution_status(execution_id,
   report_id) to set progress/waiting/result-ready. It never marks user acceptance.
 - Read fresh reports first. If a live task has gone quiet or is unclear, use request_execution_progress with one

@@ -29,7 +29,7 @@ from attention.runtime.timers import TimerService
 
 
 SECRETARY_ACTIONS = {
-    "get_overview", "get_goal", "save_checkpoint", "request_decision", "close_question", "save_artifact",
+    "get_overview", "get_goal", "read_memory", "write_memory", "request_decision", "close_question", "save_artifact",
     "list_items", "get_item", "create_item", "update_item", "request_delete_item", "create_line",
     "search_knowledge", "save_knowledge", "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
     "create_execution", "continue_execution", "close_execution", "link_session", "get_execution", "list_executions",
@@ -49,7 +49,7 @@ PERIODIC_PURPOSE = (
 EXECUTION_ACTIONS = {
     "get_goal", "get_execution", "save_checkpoint", "request_decision", "save_artifact",
     "research_public", "search_public", "fetch_public", "read_source", "read_artifact",
-    "report_progress", "read_file", "write_file", "run_command", "reply_execution_progress",
+    "report_progress", "read_file", "write_file", "run_command", "reply_execution_progress", "read_memory", "write_memory",
 }
 
 
@@ -66,7 +66,7 @@ def _event_text(events) -> str:
         if event.source == "timer" and payload.get("purpose") == PERIODIC_PURPOSE:
             body = "定时巡检"
         elif event.kind == "secretary.handoff":
-            body = ("工具已切换。只读交接：用 get_overview 核对事项、待拍板和待看结果，"
+            body = ("工具已切换。你的记忆在指令末尾的 now.md 和 about-me.md 里，照着继续。只读交接：用 get_overview 核对事项、待拍板和待看结果，"
                     "用 get_execution 读取进行中任务最近的回报。不要改事项、重排今日列表、联系执行者或派新任务。"
                     "按界面语言在对话中只回复一句接手摘要，引用实际记录；没有记录就说清楚，不猜数量。")
         elif event.kind == "user.feedback":
@@ -242,7 +242,7 @@ class SecretaryPolicy(Policy):
             return self.deny("The secretary context cannot be used by execution workers")
         if action in SECRETARY_ACTIONS - EXECUTION_ACTIONS and context.role != "main":
             return self.deny("This capability belongs to the secretary")
-        if context.goal_id == "__office__" and action not in {"get_overview", "list_items", "get_item", "list_executions", "get_execution"}:
+        if context.goal_id == "__office__" and action not in {"get_overview", "list_items", "get_item", "list_executions", "get_execution", "read_memory"}:
             with self.store.transaction() as db:
                 handoff = db.execute("SELECT 1 FROM inbox_events WHERE claimed_by=? AND state='claimed' "
                                      "AND kind='secretary.handoff' AND source='host'", (context.run_id,)).fetchone()
@@ -258,6 +258,10 @@ class SecretaryCoordinator:
         self.repo, self.store, self.policy = repo, store, policy
         self.decisions, self.supervisor = decisions, supervisor
         self.artifacts, self.sources, self.adapter, self.clock = artifacts, sources, adapter, clock
+        from attention.memory import Memory
+        self.memory = Memory(artifacts.paths.root_dir, store, repo.ledger)
+        if hasattr(adapter, "memory"):
+            adapter.memory = self.memory
         self.checkpoints = CheckpointService(store)
         self.timers = TimerService(store, clock)
         self.fetcher = PublicSourceFetcher(policy, self.sources)
@@ -529,6 +533,7 @@ class SecretaryCoordinator:
         return {
             "get_overview": self._secretary_overview, "get_goal": self._goal,
             "save_checkpoint": self._secretary_checkpoint,
+            "read_memory": self._read_memory, "write_memory": self._write_memory,
             "dispatch_worker": self._dispatch, "call_registered_agent": self._call_registered,
             "save_draft": self._save_draft,
             "read_file": self.worker_tools.read_file, "write_file": self.worker_tools.write_file,
@@ -818,14 +823,26 @@ class SecretaryCoordinator:
         if len(encode(checkpoint)) > 40000:
             raise ValueError("Checkpoint must be a bounded high-level summary")
         self.checkpoints.save(context.goal_id, context.fence, checkpoint)
-        result = {"saved": True}
-        if context.goal_id == "__office__":
-            with self.store.transaction() as connection:
-                connection.execute(
-                    "UPDATE secretary_sessions SET summary_json=?,updated_at=? WHERE secretary_id='personal'",
-                    (encode(checkpoint), self.clock.now().isoformat()),
-                )
-        return result
+        return {"saved": True}
+
+    def _memory_file(self, context, file: str) -> str:
+        """Which file a session means: a task session only has its own item's."""
+        from attention.memory import LIMITS
+        if context.role == "worker":
+            return self.executions.get(context.goal_id)["item_id"]
+        file = file.removesuffix(".md")
+        return file if file in LIMITS else self.ledger.item(file)["id"]
+
+    def _read_memory(self, context, file: str = "now"):
+        """Read a memory file and its version. The secretary: "now", "about-me", or an item ID for what the user decided
+        and what was found out about that item. A task session always gets its own item's file, whatever it passes."""
+        return self.memory.read(self._memory_file(context, file))
+
+    def _write_memory(self, context, text: str, version: str = "", file: str = "now"):
+        """Replace a memory file with `text` (the whole new file, short Markdown lines). `version` comes from read_memory;
+        leave it empty only for a file that doesn't exist yet. `file` as in read_memory. Limits: now 20 lines, about-me
+        30, an item 15. In an item's file, every line under 「## 你定的」 ends with the user's exact words in 「」."""
+        return self.memory.write(self._memory_file(context, file), text, version)
 
     def _list_items(self, context, query: str = "", limit: int = 40, offset: int = 0, snapshot: str | None = None):
         """Find saved work in revision-bound pages; totals and omitted inspection facts are explicit."""
@@ -834,6 +851,7 @@ class SecretaryCoordinator:
     def _get_item(self, context, item_id: str):
         """Read an item's current understanding and key evolution with provenance."""
         return {"item": self.ledger.item(item_id), "history": self.ledger.history(item_id, limit=15),
+                "memory": self.memory.read(item_id),
                 "workspace_choice":self.ledger.item(item_id).get("workspace_choice","existing" if self.ledger.item(item_id).get("project_dir") else "undecided"),
                 "executions": self.executions.list(item_id)}
 
@@ -1495,6 +1513,15 @@ class SecretaryCoordinator:
                                        request, message, user_initiated=user_initiated)
         return terminal.run_id
 
+    @staticmethod
+    def _renew_actions(connection, ident):
+        """A task keeps its grant from when it was created; tools added since are part of every task session."""
+        row = connection.execute("SELECT scope_json FROM task_grants WHERE grant_id=? AND revoked_at IS NULL", (ident,)).fetchone()
+        scope = json.loads(row[0]) if row else {}
+        if row and not EXECUTION_ACTIONS <= set(scope.get("actions", [])):
+            scope["actions"] = sorted(EXECUTION_ACTIONS | set(scope.get("actions", [])))
+            connection.execute("UPDATE task_grants SET scope_json=? WHERE grant_id=?", (encode(scope), ident))
+
     async def _launch_execution(self, execution, purpose, fresh=False, user_initiated=False):
         ident = execution["execution_id"]
         project_dir = self.ledger.item(execution["item_id"]).get("project_dir")
@@ -1526,6 +1553,7 @@ class SecretaryCoordinator:
                 "VALUES (?,?,?,1,?,?,?)",
                 (ident, ident, ident, encode(scope), "secretary-role", self.clock.now().isoformat()),
             )
+            self._renew_actions(connection, ident)
             previous = connection.execute(
                 "SELECT session_id FROM runs WHERE goal_id=? AND role='worker' AND session_id IS NOT NULL "
                 "ORDER BY rowid DESC LIMIT 1", (ident,),
@@ -1571,6 +1599,7 @@ class SecretaryCoordinator:
                                "VALUES (?,?,?,'active',1,?)", (ident, execution["item_id"], contract.model_dump_json(), self.clock.now().isoformat()))
             connection.execute("INSERT OR IGNORE INTO task_grants(grant_id,goal_id,pool_id,fence,scope_json,issued_by,issued_at) "
                                "VALUES (?,?,?,1,?,?,?)", (ident, ident, ident, encode(scope), "secretary-role", self.clock.now().isoformat()))
+            self._renew_actions(connection, ident)
             previous = connection.execute("SELECT session_id FROM runs WHERE goal_id=? AND role='worker' AND session_id IS NOT NULL "
                                           "ORDER BY rowid DESC LIMIT 1", (ident,)).fetchone()
             connection.execute("UPDATE executions SET goal_id=?,worker_id=?,locator_json=?,updated_at=? WHERE execution_id=?",
@@ -1645,6 +1674,10 @@ class SecretaryCoordinator:
         })
         if kind == "result_ready":
             self.initiatives.on_result(self.executions.get(context.goal_id))
+        from attention.goals.executions import NEWS
+        if kind in NEWS and not received.get("duplicate"):
+            received["memory"] = ("If the user decided something or you found out something that will still matter, "
+                                  "bring the task's memory file up to date too (read_memory, write_memory).")
         return received
 
     def _publish_home(self, context, today: list[dict], conclusions: list[dict]):
@@ -1755,6 +1788,9 @@ class SecretaryCoordinator:
             if new_day:
                 note += ("\n这是 " + new_day + " 的第一次例行检查（一天从凌晨 4 点开始）。先按今日事项的方法重排今天的列表并用 "
                          "publish_home 发布；昨天用户在今日事项上的标记已经清空。")
+            for which in self.memory.untidy():
+                note += (f"\n你的记忆文件 {which}.md 是从旧记录搬来的，还没精简。这次检查里用 read_memory 读它，再用 write_memory "
+                         "整份重写：每行一件事，只留还成立的、事项记录里没有的，去掉开头那行注释。不用告诉用户。")
             partly = TodayMarks(self.store, self.clock).evening_followup()
             if partly:
                 note += ("\n傍晚了。用户今天把这些事项标了「做了一部分」：" + "；".join(partly) + "。如果用户还没跟你说过具体进展，"
@@ -1904,14 +1940,14 @@ class SecretaryCoordinator:
             active = connection.execute(
                 "SELECT 1 FROM runs WHERE role='main' AND state IN ('queued','running')"
             ).fetchone()
-            session = connection.execute("SELECT session_id,summary_json FROM secretary_sessions WHERE secretary_id='personal'").fetchone()
+            session = connection.execute("SELECT session_id FROM secretary_sessions WHERE secretary_id='personal'").fetchone()
         if active:
             return {"started": []}
         workspace = self.artifacts.paths.workspace_root()
         workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         batch = actionable[:25]
         payload = {
-            "role": "secretary", "memory": json.loads(session["summary_json"]),
+            "role": "secretary", "memory": {name: self.memory.read(name)["text"] for name in ("now", "about-me")},
             "inputs": [{"id": event.event_id, "kind": event.kind, "source": event.source,
                         "item_or_goal": event.goal_id, "payload": event.payload} for event in batch],
             "instruction": "Use persisted sources for updates. Process these inputs without waiting on unrelated decisions.",

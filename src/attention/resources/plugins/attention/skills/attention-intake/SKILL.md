@@ -75,5 +75,6 @@ a line, apply it; show the draft again only when the change is substantial.
 - The user says to just add it ("直接记", "先记下", "别问了"): skip 1–3, add what you know with `confirmed_by` = that
   message (an existing line if one clearly fits, never a new one), then show in one or two lines what you recorded so
   they can correct it.
-- A preference, fact or decision (not something to do): save_knowledge, not an item; no draft needed.
+- A preference (not something to do): about-me.md with write_memory; another fact: save_knowledge. Not an item; no
+  draft needed.
 - Changing an existing item (progress, next step, a detail the user just told you) is update_item, not this Skill.

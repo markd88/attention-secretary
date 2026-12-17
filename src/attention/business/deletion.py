@@ -29,6 +29,7 @@ def delete_item(host, item_id: str, expected_revision: int, actor: ActorContext)
         connection.execute("INSERT INTO settings(key,value_json) VALUES (?,?) "
                            "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                            ("pending_item_stop:" + item_id, json.dumps({"item_id": item_id})))
+    host.memory.forget(item_id)
     return result
 
 

@@ -230,7 +230,10 @@ def test_periodic_delivery_contains_bounded_host_inspection_facts(office):
     notes=[]
     async def capture(key,line,ids,note):notes.append(note)
     host.terminals.inject=capture
+    from attention.memory import MOVED
+    host.memory.path("now").write_text(MOVED["zh"] + "\n- 旧\n")
     asyncio.run(host._deliver_to_terminal([event]))
+    assert "now.md 是从旧记录搬来的" in notes[0] and "about-me.md" not in notes[0]   # asked to tidy it, once it is needed
     assert "Inspection facts" in notes[0] and '"open_items"' in notes[0]
     assert "not user authorization" in notes[0]
 

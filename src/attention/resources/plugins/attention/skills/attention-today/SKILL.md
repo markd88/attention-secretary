@@ -28,8 +28,8 @@ it, the item's next_action. You choose which items and in what order.
    about thirty minutes marked as a small push (推进一小步：…), so it isn't mistaken for something due. Only on the
    tightest days, when several hard deadlines compete, drop to one, never zero. If the user says not today, rotate to
    another next time. Items merely waiting on someone else appear only if the user must act today.
-6. **Learn from feedback.** Save lasting preferences (for example which kinds of items the user keeps skipping) with
-   save_knowledge and respect them next time.
+6. **Learn from feedback.** Save lasting preferences (for example which kinds of items the user keeps skipping) in
+   about-me.md (write_memory) and respect them next time.
 
 ## Publishing
 

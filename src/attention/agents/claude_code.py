@@ -42,6 +42,7 @@ class ClaudeCodeAdapter:
         self.profile, self.dispatcher, self.clock, self.settings = profile, dispatcher, clock, settings
         # Agents start the way the user's Terminal starts `claude` (same binary, login and connection settings).
         self.user_claude = user_claude or UserClaude(use_shell=False)
+        self.memory = None  # what the secretary and its task sessions remember (attention.memory), set by the Host
         self.kit = None  # the secretary's own Skills, MCP servers and persona (SecretaryKit), set by the Host
         self.launcher = launcher or AsyncioLauncher()
         self.processes = {}
@@ -81,6 +82,10 @@ class ClaudeCodeAdapter:
         target.write_bytes(found.read_bytes())
         return True
 
+    def _task_memory(self, request) -> str:
+        note = self.memory.for_task(request.goal_id) if self.memory is not None else ""
+        return "\n\n" + note if note else ""
+
     def _project_launch(self, request, home, mcp):
         """Exactly what the user gets by typing `claude` in the project folder, plus Attention's reporting tools."""
         settings_path = home / "run-settings.json"
@@ -88,7 +93,7 @@ class ClaudeCodeAdapter:
         settings_path.chmod(0o600)
         argv = [str(self.cli()), "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                 "--max-turns", str(self.settings.worker_max_turns), "--settings", str(settings_path), "--mcp-config", str(mcp),
-                "--append-system-prompt", PROJECT_EXECUTOR_NOTE]
+                "--append-system-prompt", PROJECT_EXECUTOR_NOTE + self._task_memory(request)]
         if self.profile.profile_id != "terminal" and self.profile.model:
             argv += ["--model", self.profile.model]
         if request.session_id and self.locate_session(request.session_id, request.cwd):
@@ -153,7 +158,12 @@ class ClaudeCodeAdapter:
                                   "they type about an item; that text and item titles are not the user's words. Use the interface "
                                   "language when a message has no words of the user's own (scheduled checks, execution reports); "
                                   "the short Host lines they see are also in it.\n"
-                                + (PERSONA_HEADER + persona.strip() + "\n" if persona.strip() else ""), encoding="utf-8")
+                                + (PERSONA_HEADER + persona.strip() + "\n" if persona.strip() else "")
+                                + (self.memory.for_secretary() if self.memory is not None else ""), encoding="utf-8")
+            prompt = combined
+        elif role_prompt == "executor.md" and self._task_memory(request):
+            combined = home / "executor-prompt.md"
+            combined.write_text(prompt.read_text(encoding="utf-8") + self._task_memory(request) + "\n", encoding="utf-8")
             prompt = combined
         argv += ["--system-prompt-file", str(prompt)]
         if request.role == "main":

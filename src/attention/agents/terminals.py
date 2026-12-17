@@ -311,7 +311,8 @@ class TerminalManager:
         cli = self.host.adapter.cli() if hasattr(self.host.adapter, "cli") else profile.cli_path
         argv = [str(cli), "--resume", session_id, "--settings", str(settings_path)]
         if reporting is not None:
-            argv += ["--mcp-config", str(reporting), "--append-system-prompt", LINKED_SESSION_NOTE]
+            argv += ["--mcp-config", str(reporting), "--append-system-prompt", "\n\n".join(
+                part for part in (LINKED_SESSION_NOTE, self._linked_memory(key)) if part)]
         # Exactly the user's own Claude: their environment and default config directory (where its login lives).
         env = user.environment() if user is not None else {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "HOME") if k in os.environ}
         if self.user_claude_dir is not None:
@@ -323,6 +324,10 @@ class TerminalManager:
         terminal.idle = True
         self.terminals[key] = terminal
         return terminal
+
+    def _linked_memory(self, key) -> str:
+        memory = getattr(self.host, "memory", None)
+        return memory.for_task(key, writable=False) if memory is not None else ""
 
     def _pty_process(self, argv, cwd, env):
         master, slave = os.openpty()
@@ -362,6 +367,11 @@ class TerminalManager:
         settings = json.loads(settings_path.read_text())
         hook = _hook_config(hook_file)
         settings["hooks"] = {"Stop": hook, "StopFailure": hook, "UserPromptSubmit": hook, "Notification": hook}
+        memory = getattr(self.host, "memory", None)
+        reread = memory.reread_command(request.goal_id) if memory is not None else None
+        if reread:   # its instructions carry the files as they were at the start; after compacting it needs them as they are
+            settings["hooks"]["SessionStart"] = [{"matcher": "compact", "hooks": [
+                {"type": "command", "command": reread, "timeout": HOOK_TIMEOUT}]}]
         settings["skipDangerousModePermissionPrompt"] = True  # the bypass-mode confirmation defaults to "No, exit"
         _private_json(settings_path, settings)
         # Folder trust is the user's call: if Claude asks, the question shows in this tab and the Host waits.
@@ -407,6 +417,8 @@ class TerminalManager:
             note = Path(prompt_file).read_text(encoding="utf-8") if prompt_file else ""
             if getattr(request, "hooks", True):
                 hooks = codex.hook_wrapper(self.host.artifacts.paths.root_dir)
+        elif getattr(self.host, "memory", None) is not None:
+            instructions = "\n\n".join(part for part in (instructions, self.host.memory.for_task(request.goal_id)) if part)
         argv = codex.argv(cli, spec.cwd, mcp, hook_file, session_id=session, instructions=instructions,
                           prompt=prompt, project=bool(getattr(request, "project", False)), hooks=hooks, note=note,
                           skills_off=skills_off)

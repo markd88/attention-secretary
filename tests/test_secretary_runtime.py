@@ -51,8 +51,9 @@ class SecretaryModel:
                         "expected_outcome": "A sourced outline", "requested_by": source,
                     })
                     assert result["status"] == "ok", result
-            saved = await self.host.dispatcher.call(context, "save_checkpoint", {
-                "checkpoint": {"current_item": self.item["id"], "next": "wait for useful input"},
+            saved = await self.host.dispatcher.call(context, "write_memory", {
+                "text": "- waiting for useful input about " + self.item["id"],
+                "version": self.host.memory.read("now")["version"],
             })
             assert saved["status"] == "ok", saved
         yield RuntimeEvent(
@@ -102,7 +103,7 @@ def test_one_secretary_across_messages_and_relevant_item_context(office):
     assert len(model.calls) == 2
     assert {request.goal_id for request in model.calls} == {"__office__"}
     assert model.calls[1].session_id == "session-main"
-    assert json.loads(model.calls[1].purpose)["memory"]["current_item"] == model.item["id"]
+    assert json.loads(model.calls[1].purpose)["memory"]["now"] == f"- waiting for useful input about {model.item['id']}\n"
     assert office.ledger.list_items()["total"] == 3
 
 
