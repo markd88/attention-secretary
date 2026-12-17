@@ -284,3 +284,14 @@ print(AppChannel.dev.brand("Attention · Work window"))
 ''')
     out = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5).stdout.splitlines()
     assert out == ["Attention · 工作窗口", "Attention Dev · 工作窗口", "Attention Dev · Work window"]
+
+
+def test_menu_bar_icon_has_no_tooltip():
+    """macOS can miss the pointer leaving the menu bar icon; every status poll that set the tooltip then popped it up
+    again wherever the pointer was. The menu's first line says the same words."""
+    root = Path(__file__).parents[1]
+    for source in (root / "native").glob("*.swift"):
+        assert "toolTip" not in source.read_text(encoding="utf-8"), source.name
+    status = (root / "native/StatusItem.swift").read_text(encoding="utf-8")
+    assert "self.statusLine.title = text" in status
+    assert "setAccessibilityLabel(name + text)" in status   # a screen reader still hears the state on the icon

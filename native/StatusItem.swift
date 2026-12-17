@@ -145,12 +145,13 @@ final class StatusItem: NSObject {
             }
         }
     }
-    /// Menu bar: just the A mark, with a small dot for the state; the name is in the tooltip, the words in the menu.
+    /// Menu bar: just the A mark, with a small dot for the state; the words are in the menu. No tooltip: macOS can miss
+    /// the pointer leaving the icon, and then every poll that sets one pops it up again wherever the pointer is.
     func setStatus(_ text: String, _ value: StatusDot) {
         DispatchQueue.main.async {
             self.statusLine.title = text
             let name = AppChannel.current.isDev ? "Attention Dev · " : (AppLanguage.current == "zh" ? "Attention 留意 · " : "Attention · ")
-            self.item.button?.toolTip = name + text
+            self.item.button?.setAccessibilityLabel(name + text)
             if self.item.button?.image == nil || self.dot != value {
                 self.dot = value
                 self.item.button?.image = StatusMark.image(dot: value)
