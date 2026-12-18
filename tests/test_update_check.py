@@ -111,3 +111,28 @@ def test_a_start_or_a_wake_catches_up_after_a_few_hours(store, case, monkeypatch
     fresh = UpdateCheck(store, case.clock, fetch=lambda: None)
     case.clock.advance(3 * 3600)
     assert fresh.due()                          # a new Host (start) counts as a wake
+
+
+def test_what_a_version_changed_comes_in_both_languages(store, case, monkeypatch):
+    monkeypatch.setattr(release, "REPOSITORY", "someone/attention")
+    major, minor, patch = parse(__version__)
+    body = "## 中文\n- 秘书记得更多\n\n## English\n- The secretary remembers more\n\n**Full Changelog**: x"
+    check, _ = make(store, case, {"version": f"{major}.{minor + 1}.0", "notes": body})
+    check.run()
+    state = check.state()
+    assert state["latest_notes"] == {"zh": ["秘书记得更多"], "en": ["The secretary remembers more"]}
+    assert state["notes"] == release.bundled_notes(__version__)      # this version's own lines, from the app itself
+    old, _ = make(store, case, {"version": __version__, "notes": body})
+    old.run()
+    assert old.state()["latest_notes"] == {"zh": [], "en": []}       # nothing newer: nothing to announce
+
+
+def test_every_release_note_is_short_and_in_both_languages():
+    files = sorted(release.NOTES.glob("*.md"))
+    assert files
+    for file in files:
+        assert parse(file.stem), file.name
+        found = release.notes(file.read_text(encoding="utf-8"))
+        for language, lines in found.items():
+            assert 1 <= len(lines) <= 4, (file.name, language)
+            assert all(len(line) <= (40 if language == "zh" else 100) for line in lines), (file.name, language)

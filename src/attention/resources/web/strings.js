@@ -247,6 +247,8 @@ window.ATTENTION_STRINGS = {
     "已选 {on} / {all}": "{on} of {all} selected",
     "想加新的，直接跟秘书说。改动在秘书忙完这一轮后生效；通过 MCP 对外做的事仍然要你授权。": "To add more, ask the secretary. Changes apply after its current turn; anything done outside through MCP still needs your approval.",
     "界面语言": "Interface language",
+    "这一版改了什么": "What's new in this version",
+    "{v} 改了什么": "What's new in {v}",
     "秘书能力": "Capabilities",
     "通用": "General",
     // task details: one session per task

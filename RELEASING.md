@@ -29,7 +29,8 @@
    - `src/attention/__init__.py` 的 `__version__`
    - `pyproject.toml` 的 `version`
    - `packaging/npm/package.json` 的 `version`
-2. 提交，然后打标签并推送，比如 `v0.2.0`：
+2. 写这一版改了什么：`src/attention/resources/release-notes/<版本>.md`，「## 中文」和「## English」下各 1～4 条，每条一句、用户看得懂的话。关于页显示它（默认折叠，按界面语言），它也是 GitHub Release 的说明；没有这个文件，打包会在第一步停下。
+3. 提交，然后打标签并推送，比如 `v0.2.0`：
 
 ```bash
 git tag v0.2.0 && git push origin v0.2.0

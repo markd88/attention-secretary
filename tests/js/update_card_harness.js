@@ -6,18 +6,20 @@ function node(tag,text,cls){return {tag,textContent:text||"",className:cls,child
   append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},addEventListener(n,f){this[n]=f}};}
 const text=el=>[el.textContent,...(el.children||[]).map(text)].filter(Boolean).join(' | ');
 const line=node('div'),version=node('span'),about=node('a');about.dataset={};
+const notes=node('details'),summary=node('summary'),list=node('ul');notes.querySelector=sel=>sel==='summary'?summary:list;
 const sent=[];
 const window={webkit:{messageHandlers:Object.fromEntries(['updateApp','cancelUpdate','installUpdate'].map(n=>[n,{postMessage:v=>sent.push([n,v])}]))}};
 const document={querySelector:()=>about,createElement:tag=>node(tag)};
 const button=(label,action)=>{const b=node('button',label);b.click=action;return b;};
-const status={service:{version:'0.1.5',update:{current:'0.1.5',latest:'0.1.6',url:'https://x',published:true,downloaded:false}}};
+const status={service:{version:'0.1.5',update:{current:'0.1.5',latest:'0.1.6',url:'https://x',published:true,downloaded:false,
+  notes:{zh:['旧的'],en:['old']},latest_notes:{zh:['秘书记得更多'],en:['The secretary remembers more']}}}};
 const build=new Function('$','node','t','button','inlineMarkdown','copyableInline','document','window','status','lang',
   snippet+';return {renderVersion};');
 const check=node('button');
 function renderer(lang){
   const table=(window.ATTENTION_STRINGS || {})[lang] || {};
   const translate=(s,v={})=>(table[s] || s).replace(/\{(\w+)\}/g,(m,k)=>v[k] ?? m);
-  return build(id=>({'update-line':line,'app-version':version,'check-update':check})[id],node,translate,
+  return build(id=>({'update-line':line,'app-version':version,'check-update':check,'release-notes':notes})[id],node,translate,
     button,x=>node('code',x),()=>{},document,window,status,lang);
 }
 const api=renderer('zh');
@@ -25,6 +27,9 @@ const find=label=>{const walk=el=>el.textContent===label?el:(el.children||[]).ma
 api.renderVersion(status.service);
 assert.equal(find("看看改了什么"),undefined);
 assert.match(text(line),/有新版本 0\.1\.6/);
+// What the newer version changed, folded under the card.
+assert.equal(summary.textContent,'0.1.6 改了什么'); assert.equal(notes.hidden,false); assert.equal(notes.open,false);
+assert.deepEqual(list.children.map(li=>li.textContent),['秘书记得更多']);
 // Words on the left, the one action on the right; no decorative icon.
 const card=line.children[0];
 assert.equal(card.className,'update-card');

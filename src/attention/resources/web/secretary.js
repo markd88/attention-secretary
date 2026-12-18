@@ -573,9 +573,22 @@
     if(inApp() && !installAsked) { installAsked = true; window.webkit.messageHandlers.installUpdate.postMessage(update.latest); }
     return "ready";
   }
+  // What changed: this version's lines, or the newer version's while it waits to be installed. Folded; kept apart from
+  // the update line so it stays open while that line redraws.
+  function renderNotes(update) {
+    const box = $("release-notes"), newer = update.latest && (update.latest_notes?.[lang] || []).length;
+    const lines = (newer ? update.latest_notes : update.notes)?.[lang] || [];
+    const summary = newer ? t("{v} 改了什么",{v: update.latest}) : t("这一版改了什么");
+    const key = JSON.stringify([summary, lines]);
+    if(box.dataset.key === key) return;
+    box.dataset.key = key; box.hidden = !lines.length; box.open = false;
+    box.querySelector("summary").textContent = summary;
+    box.querySelector("ul").replaceChildren(...lines.map(text => node("li", text)));
+  }
   function renderVersion(service) {
     $("app-version").textContent = t("版本 {v}",{v: service.version || "—"});
     const update = service.update || {}, line = $("update-line"), state = updateState(update);
+    renderNotes(update);
     const percent = updateProgress?.total ? Math.floor(100 * updateProgress.received / updateProgress.total) : 0;
     // Wherever the user is: the download's percentage, then 新 once it's ready to install.
     const badge = state === "downloading" ? percent + "%" : "";

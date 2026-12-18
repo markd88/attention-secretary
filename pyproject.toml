@@ -18,7 +18,7 @@ build = ["pyinstaller==6.16.0"]
 attention-app = "attention.cli:main"
 
 [tool.setuptools.package-data]
-attention = ["runtime/*.sql", "resources/*.md", "resources/web/*", "resources/web/xterm/*", "resources/plugins/shuorenhua/*", "resources/plugins/shuorenhua/.claude-plugin/*", "resources/plugins/shuorenhua/skills/shuorenhua/*", "resources/plugins/shuorenhua/skills/shuorenhua/references/*", "resources/plugins/attention/.claude-plugin/*", "resources/plugins/attention/skills/*/*"]
+attention = ["runtime/*.sql", "resources/*.md", "resources/release-notes/*.md", "resources/web/*", "resources/web/xterm/*", "resources/plugins/shuorenhua/*", "resources/plugins/shuorenhua/.claude-plugin/*", "resources/plugins/shuorenhua/skills/shuorenhua/*", "resources/plugins/shuorenhua/skills/shuorenhua/references/*", "resources/plugins/attention/.claude-plugin/*", "resources/plugins/attention/skills/*/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

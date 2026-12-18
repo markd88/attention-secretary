@@ -1,6 +1,6 @@
 """Where Attention is published, and the once-a-day "is there a newer version?" check.
 
-The check asks GitHub for the latest release's version number only: no account, no data about the user or their
+The check asks GitHub for the latest release's version number and its few lines of notes: no account, no data about the user or their
 work is sent. It never installs anything; the user updates with `attention update` (or the DMG). It is skipped until
 REPOSITORY is filled in.
 """
@@ -14,6 +14,28 @@ import urllib.request
 
 from attention import __version__, tls
 from attention.channel import CHANNEL
+
+NOTES = Path(__file__).parent / "resources" / "release-notes"   # <version>.md: 「## 中文」 and 「## English」 lists
+NOTE_LANGUAGES = {"中文": "zh", "english": "en"}
+
+
+def notes(text: str) -> dict:
+    """What a version changed, in the user's words, by interface language: the lines under 「## 中文」 and 「## English」."""
+    found, language = {"zh": [], "en": []}, None
+    for line in (text or "").splitlines():
+        if line.startswith("#"):
+            language = NOTE_LANGUAGES.get(line.lstrip("#").strip().lower())
+        elif language and line.strip().startswith(("- ", "* ")):
+            found[language].append(line.strip()[2:].strip()[:200])
+    return {key: lines[:6] for key, lines in found.items()}
+
+
+def bundled_notes(version: str = __version__) -> dict:
+    try:
+        return notes((NOTES / f"{version}.md").read_text(encoding="utf-8"))
+    except OSError:
+        return {"zh": [], "en": []}
+
 
 # "owner/name" of the public GitHub repository. Empty until the project is published (see RELEASING.md).
 REPOSITORY = ""
@@ -90,4 +112,5 @@ class UpdateCheck:
         return {"current": __version__, "latest": latest if newer else None, "url": last.get("url") if newer else None,
                 "downloaded": bool(newer and self._downloaded() == latest),
                 "published": bool(REPOSITORY), "checked_at": last.get("checked_at"),
-                "error": bool(last.get("error"))}
+                "error": bool(last.get("error")),
+                "notes": bundled_notes(), "latest_notes": notes(last.get("notes", "")) if newer else {"zh": [], "en": []}}

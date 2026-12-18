@@ -33,6 +33,8 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           grep -q "__version__ = \"$version\"" src/attention/__init__.py || { echo "src/attention/__init__.py is not $version"; exit 1; }
           grep -q "\"version\": \"$version\"" packaging/npm/package.json || { echo "packaging/npm/package.json is not $version"; exit 1; }
+          # What this version changed, shown in About and as the release notes.
+          test -s "src/attention/resources/release-notes/$version.md" || { echo "Write src/attention/resources/release-notes/$version.md first"; exit 1; }
       - name: Point the update check at this repository
         run: |
           sed -i '' "s|^REPOSITORY = \"\"|REPOSITORY = \"${GITHUB_REPOSITORY}\"|" src/attention/release.py
@@ -96,7 +98,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # A rerun after a later step failed: the release is already there, keep it.
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" out/* --title "Attention ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" out/* --title "Attention ${GITHUB_REF_NAME#v}" --notes-file "src/attention/resources/release-notes/${GITHUB_REF_NAME#v}.md"
       - name: Publish the installer to npm
         if: ${{ env.NPM_TOKEN != '' }}
         env:
