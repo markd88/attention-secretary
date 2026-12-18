@@ -108,7 +108,6 @@ EN = {
     "提醒：": "Reminder: ",
     " 等 {n} 件": " and {n} more",
     # settings
-    "秘书人格太长了，请控制在 2 万字节以内": "The persona is too long; keep it under 20,000 bytes",
     "你的 Claude 里没有这个 MCP": "That MCP server isn't in your Claude",
     "你的 Claude 里没有这个 Skill": "That Skill isn't in your Claude",
     "你的 Codex 里没有这个 Skill": "That Skill isn't in your Codex",

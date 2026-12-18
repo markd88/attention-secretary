@@ -1,4 +1,4 @@
-"""The secretary's own Skills, MCP servers and persona: imported from the user's Claude, managed in settings or by
+"""The secretary's own Skills and MCP servers: imported from the user's Claude, managed in settings or by
 asking the secretary (only on the user's own word), and passed to Claude when the secretary starts."""
 import asyncio
 import json
@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from attention.agents.user_claude import UserClaude
-from attention.secretary_kit import DEFAULT_PERSONA, SecretaryKit as _Kit
+from attention.secretary_kit import SecretaryKit as _Kit
 
 
 class SecretaryKit(_Kit):
@@ -37,12 +37,13 @@ def claude_home(tmp_path, private_claude_config):
     return UserClaude(base_env={"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(config), "PATH": "/usr/bin"}, use_shell=False)
 
 
-def test_first_use_imports_the_users_claude_and_a_default_persona(tmp_path, private_claude_config):
+def test_first_use_imports_the_users_claude(tmp_path, private_claude_config):
     kit = SecretaryKit(tmp_path / "attention", claude_home(tmp_path, private_claude_config))
     listing = kit.listing()
     assert sorted(item["id"] for item in listing["skills"]) == ["calendar@market", "mail-triage"]   # disabled plugin left out
     assert [item["id"] for item in listing["mcp"]] == ["notes"] and "url" not in json.dumps(listing["mcp"][0]).replace("远程服务", "")[:0]
-    assert listing["persona"] == DEFAULT_PERSONA and listing["addable"] == {"skills": [], "mcp": []}
+    assert "persona" not in listing and listing["addable"] == {"skills": [], "mcp": []}
+    assert not (tmp_path / "attention" / "secretary" / "persona.md").exists()   # no persona to fill in (user 2026-12-18)
     stored = json.loads((tmp_path / "attention" / "secretary" / "kit.json").read_text())
     assert "https://mcp.example" not in json.dumps(stored)   # the user's MCP config is referenced, never copied
 
@@ -67,7 +68,7 @@ def test_launch_translation_for_claude(tmp_path, private_claude_config):
     (own / "SKILL.md").write_text("---\nname: weekly-report\ndescription: Draft the weekly report\n---\n")
     assert kit.install_skill(own) == "weekly-report"
     kit.install_mcp("todo-api", {"command": "/usr/local/bin/todo-mcp", "env": {"TOKEN": "t"}})
-    plugin_dirs, servers, persona = kit.claude_launch(tmp_path / "home")
+    plugin_dirs, servers = kit.claude_launch(tmp_path / "home")
     bundle = plugin_dirs[0]
     assert sorted(p.name for p in (bundle / "skills").iterdir()) == ["mail-triage", "weekly-report"]
     assert (bundle / "skills" / "mail-triage" / "SKILL.md").is_file()
@@ -110,10 +111,11 @@ def test_secretary_changes_its_kit_only_on_the_users_word(office):
     assert listed["addable"]["mcp"][0]["id"] == "notes"
 
 
-def test_secretary_launch_carries_kit_and_persona(office, tmp_path):
+def test_secretary_launch_carries_kit_and_what_it_knows_about_the_user(office, tmp_path):
     from attention.agents.terminals import secretary_request
     host, _ = office
-    host.kit.set_persona("称呼我老板。")
+    host.memory.path("about-me").parent.mkdir(parents=True, exist_ok=True)
+    host.memory.path("about-me").write_text("- 称呼我老板。\n")
     request = secretary_request(host, None)
     from attention.contracts import RunContext
     context = RunContext(goal_id="__office__", run_id=request.run_id, actor_id="main", role="main", grant_id="__office__", fence=1)
@@ -124,7 +126,8 @@ def test_secretary_launch_carries_kit_and_persona(office, tmp_path):
     servers = json.loads(Path(spec.argv[spec.argv.index("--mcp-config") + 1]).read_text())["mcpServers"]
     assert "notes" in servers and len(servers) == 2       # the user's MCP next to Attention's own tools
     prompt = Path(spec.argv[spec.argv.index("--system-prompt-file") + 1]).read_text()
-    assert prompt.index("Completion of a run") < prompt.index("称呼我老板。")   # core rules first, persona after
+    assert prompt.index("Completion of a run") < prompt.index("称呼我老板。")   # core rules first, the user's habits after
+    assert "人格" not in prompt
 
 
 def test_settings_page_api(office):
@@ -143,7 +146,7 @@ def test_settings_page_api(office):
     assert {s["name"] for s in listed if s["source"] == "builtin"} >= {"attention-intake", "attention-today", "shuorenhua"}
     after = client.post("/v1/secretary/kit", headers=headers, json={"action": "remove", "kind": "skill", "id": "mail-triage"}).json()
     assert [s["id"] for s in after["addable"]["skills"]] == ["mail-triage"]
-    assert client.post("/v1/secretary/persona", headers=headers, json={"text": "简短"}).json() == {"persona": "简短"}
+    assert client.post("/v1/secretary/persona", headers=headers, json={"text": "简短"}).status_code in (404, 405)
 
 
 def codex_home(home: Path):

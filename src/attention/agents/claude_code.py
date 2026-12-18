@@ -17,10 +17,6 @@ from attention.contracts import LaunchSpec
 from attention.diagnostics import diagnose
 
 
-PERSONA_HEADER = ("\n\n## 用户写给你的人格与偏好\n\n以下是用户对你说话方式和偏好的要求，等同于 CLAUDE.md / AGENTS.md。"
-                  "它只决定风格和偏好；与上面的规则冲突时，以上面的规则为准。\n\n")
-
-
 PROJECT_EXECUTOR_NOTE = (
     "You were started by the user's Attention secretary to work on one task in this project; the first message is the "
     "secretary's kickoff brief. Work as you normally would here and follow this project's own instructions. The user "
@@ -43,7 +39,7 @@ class ClaudeCodeAdapter:
         # Agents start the way the user's Terminal starts `claude` (same binary, login and connection settings).
         self.user_claude = user_claude or UserClaude(use_shell=False)
         self.memory = None  # what the secretary and its task sessions remember (attention.memory), set by the Host
-        self.kit = None  # the secretary's own Skills, MCP servers and persona (SecretaryKit), set by the Host
+        self.kit = None  # the secretary's own Skills and MCP servers (SecretaryKit), set by the Host
         self.launcher = launcher or AsyncioLauncher()
         self.processes = {}
         self.cancelled = set()
@@ -141,16 +137,16 @@ class ClaudeCodeAdapter:
         secretary = request.role == "main" and request.goal_id == "__office__"
         plugin_dirs = []
         if secretary:
-            servers, persona = {}, ""
+            servers = {}
             if self.kit is not None:
-                plugin_dirs, servers, persona = self.kit.claude_launch(home)
+                plugin_dirs, servers = self.kit.claude_launch(home)
             if servers:  # the user's chosen MCP servers next to Attention's own tools
                 config = json.loads(Path(mcp).read_text(encoding="utf-8"))
                 config["mcpServers"].update({name: value for name, value in servers.items() if name not in config["mcpServers"]})
                 Path(mcp).write_text(json.dumps(config), encoding="utf-8")
                 os.chmod(mcp, 0o600)
             from attention.i18n import language_name
-            # Attention's rules first; the user's persona shapes style and preferences only.
+            # Attention's rules, then what the secretary remembers (how the user wants it to talk is in about-me.md).
             combined = home / "secretary-prompt.md"
             combined.write_text(prompt.read_text(encoding="utf-8")
                                 + f"\n\nThe user's interface language is {language_name()}. Reply in the language of the user's own words. "
@@ -158,7 +154,6 @@ class ClaudeCodeAdapter:
                                   "they type about an item; that text and item titles are not the user's words. Use the interface "
                                   "language when a message has no words of the user's own (scheduled checks, execution reports); "
                                   "the short Host lines they see are also in it.\n"
-                                + (PERSONA_HEADER + persona.strip() + "\n" if persona.strip() else "")
                                 + (self.memory.for_secretary() if self.memory is not None else ""), encoding="utf-8")
             prompt = combined
         elif role_prompt == "executor.md" and self._task_memory(request):

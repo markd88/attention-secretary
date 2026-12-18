@@ -408,7 +408,7 @@ class SecretaryCoordinator:
         if busy:
             return
         # The secretary runs on the AI tool chosen in Settings. A session belongs to one tool: after a switch it starts
-        # fresh there; its tasks, deadlines, preferences and persona live in Attention, not in the conversation.
+        # fresh there; its tasks, deadlines and memory files live in Attention, not in the conversation.
         tool = self.task_tool()
         if tool != self._secretary_tool():
             session = None
@@ -618,7 +618,7 @@ class SecretaryCoordinator:
         return kit
 
     def _list_capabilities(self, context):
-        """Your Skills, MCP servers and persona, plus Skills/MCP in the user's own setup that you could add (Skills
+        """Your Skills and MCP servers, plus Skills/MCP in the user's own setup that you could add (Skills
         from the tool you run on: Claude Code or Codex)."""
         listing = self._kit().listing(self.task_tool())
         return {**listing, "addable": {"skills": [{k: s[k] for k in ("kind", "id", "name", "description")} for s in listing["addable"]["skills"]],

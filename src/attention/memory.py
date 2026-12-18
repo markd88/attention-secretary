@@ -5,7 +5,9 @@ it. As much as possible goes in files, and they stay short.
 
 Under <root>/secretary/memory/:
   now.md        what is going on: who we are waiting for, what not to push, when to bring something up
-  about-me.md   what holds for long: the user's preferences and the rules they set
+  about-me.md   what holds for long: the user's preferences, how they want the secretary to talk, the rules they set.
+                The only place for them (user 2026-12-18: no persona to fill in, the secretary learns the user's habits);
+                a new user starts from a default style, an older persona.md moves in once (take_persona).
   tasks/        one file for each item: what the user decided and why, and what was found out
 
 Stages, next steps and deadlines stay in the database and are not repeated here. The files are rewritten, not appended
@@ -23,7 +25,7 @@ import re
 import shlex
 import threading
 
-from attention.i18n import current as current_language
+from attention.i18n import DEFAULT_PERSONA, current as current_language
 
 NOW, ABOUT = "now", "about-me"
 LIMITS = {NOW: 20, ABOUT: 30}
@@ -233,6 +235,33 @@ class Memory:
     def untidy(self) -> list[str]:
         """Files moved in from older notes that nobody has rewritten yet; a routine check asks the secretary to."""
         return [which for which in LIMITS if any(mark in self.read(which)["text"] for mark in MOVED.values())]
+
+    def take_persona(self) -> None:
+        """Once: the persona the user could write in Settings is folded into about-me.md, so there is one account of how
+        the user wants things and nothing to disagree with it. A new user's about-me.md starts with the default style."""
+        started = self.dir / ".about-me-started"
+        if started.exists():
+            return
+        old = self.dir.parent / "persona.md"
+        language = "zh" if current_language() == "zh" else "en"
+        taken = old.is_file() and not old.is_symlink()
+        source = old.read_text(encoding="utf-8", errors="replace") if taken else DEFAULT_PERSONA[language]
+        lines = [line.strip() if line.strip().startswith(("#", "- ")) else "- " + line.strip().lstrip("*- ").strip()
+                 for line in source.splitlines() if line.strip()]
+        with self._lock:
+            have = [line for line in self.read(ABOUT)["text"].splitlines()
+                    if line.strip() and line.strip() not in MOVED.values()]
+            if taken and not have and len(lines) <= LIMITS[ABOUT] and all(len(line) <= LINE_CHARS for line in lines):
+                merged = lines
+            elif taken or have:   # two accounts to make one of: the secretary tidies it at the next check
+                merged = [MOVED[language], *lines, *have]
+            else:
+                merged = lines
+            self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._save(ABOUT, "\n".join(merged) + "\n", None)
+            started.touch()
+        if taken:
+            old.replace(old.with_name("persona.md.merged"))   # kept, not deleted
 
     def _item_of(self, goal_id: str) -> str | None:
         with self.store.transaction() as connection:

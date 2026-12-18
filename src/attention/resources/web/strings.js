@@ -112,8 +112,6 @@ window.ATTENTION_STRINGS = {
     "来自你的 Claude": "From your Claude", "来自你的 Codex": "From your Codex", "Attention 自带": "Built into Attention", "秘书帮你装的": "Installed by the secretary", "插件": "Plugin",
     "你的 Claude 里还没有可用的。可以直接跟秘书说要加什么。": "Nothing available in your Claude yet. Ask the secretary to add something.",
     "你的 Codex 里还没有可用的。可以直接跟秘书说要加什么。": "Nothing available in your Codex yet. Ask the secretary to add something.",
-    "秘书人格": "Persona",
-    "已保存，秘书忙完这一轮后生效": "Saved; applies after the secretary's current turn",
     // about
     "版本 —": "Version —",
     "版本 {v}": "Version {v}",
@@ -225,8 +223,7 @@ window.ATTENTION_STRINGS = {
     "放回今天": "Put back",
     "秘书正在准备…": "Your secretary is getting ready…",
     "留意": "",
-    "事项、成果、秘书的设置和人格都存在你电脑上的 ~/.attention 文件夹里，不会上传。": "Items, results, and the secretary's settings and persona stay in the ~/.attention folder on your computer and are never uploaded.",
-    "相当于秘书的 CLAUDE.md。": "Works like the secretary's CLAUDE.md.",
+    "事项、成果、秘书的设置和记忆都存在你电脑上的 ~/.attention 文件夹里，不会上传。": "Items, results, and the secretary's settings and memory stay in the ~/.attention folder on your computer and are never uploaded.",
     // task details, slimmed down
     "下一步": "Next",
     "今天截止": "Due today",
@@ -250,7 +247,6 @@ window.ATTENTION_STRINGS = {
     "已选 {on} / {all}": "{on} of {all} selected",
     "想加新的，直接跟秘书说。改动在秘书忙完这一轮后生效；通过 MCP 对外做的事仍然要你授权。": "To add more, ask the secretary. Changes apply after its current turn; anything done outside through MCP still needs your approval.",
     "界面语言": "Interface language",
-    "秘书怎么说话、你有什么偏好和规矩": "How the secretary talks, and your preferences and rules",
     "秘书能力": "Capabilities",
     "通用": "General",
     // task details: one session per task

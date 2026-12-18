@@ -1418,7 +1418,7 @@
       finally { if(submit) submit.disabled = !fresh; }
     });
   }
-  // Settings tabs: 通用 / 秘书能力 / 秘书人格.
+  // Settings tabs: 通用 / 秘书能力.
   document.querySelectorAll("[data-tab]").forEach(tab => tab.addEventListener("click",() => {
     document.querySelectorAll("[data-tab]").forEach(other => other.setAttribute("aria-selected", other === tab ? "true" : "false"));
     document.querySelectorAll("[data-panel]").forEach(panel => panel.hidden = panel.dataset.panel !== tab.dataset.tab);
@@ -1459,7 +1459,6 @@
     const [mcpOn, mcpAll] = fill("kit-mcp", kit.mcp, kit.addable.mcp, () => "mcp");
     $("kit-skills-count").textContent = t("已选 {on} / {all}",{on: skillsOn, all: skillsAll});
     $("kit-mcp-count").textContent = t("已选 {on} / {all}",{on: mcpOn, all: mcpAll});
-    if(!$("persona-text").dataset.edited) $("persona-text").value = kit.persona || "";
     document.querySelectorAll("[data-write]").forEach(el => el.disabled = !fresh || el.hasAttribute("data-builtin"));
   }
   async function loadKit() {
@@ -1530,10 +1529,6 @@
     window.addEventListener("online",flush);
     return {flush};
   }
-  autosave($("persona-text"), "persona-status", 1200, async text => {
-    await json("/v1/secretary/persona",{text});
-    return t("已保存，秘书忙完这一轮后生效");
-  });
   autosave($("secretary-name"), "name-status", 700, async value => {
     const name = value.trim();
     if(!name) throw new Error(t("名字不能为空"));

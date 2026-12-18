@@ -1,19 +1,18 @@
-"""The secretary's own Skills, MCP servers and persona, kept by Attention independent of any one agent harness.
+"""The secretary's own Skills and MCP servers, kept by Attention independent of any one agent harness.
 
-Stored under <root>/secretary/: `kit.json` lists what the secretary uses, `persona.md` is the user's instructions to it
-(the harness-neutral equivalent of CLAUDE.md / AGENTS.md), `skills/` and the `mcp` entries in kit.json hold things
+Stored under <root>/secretary/: `kit.json` lists what the secretary uses, `skills/` and the `mcp` entries in kit.json hold things
 the secretary installed itself. Items from the user's own Claude setup are referenced by name and read fresh at each
 launch, so nothing from it (MCP tokens included) is copied into Attention.
 
 Skills follow the secretary's tool: on Claude Code it uses the Skills and plugins ticked from the user's Claude, on
 Codex those ticked from the user's Codex (`codex_skills` in kit.json); Skills the secretary installed itself work on
-both. MCP servers and the persona are shared.
+both. MCP servers are shared. (How the secretary talks and the user's habits are not set here: the secretary keeps them
+itself in its memory, see attention.memory.)
 
 At launch the kit is translated for the harness. Claude Code: standalone skills become one generated plugin, plugins
 are passed as plugin directories. Codex reads the user's own Skills by itself, so Attention switches off the unticked
 ones for this one session (`skills.config`) and links its own into the working folder's `.agents/skills`; the user's
-~/.codex is never changed. MCP servers are merged with Attention's own, the persona is appended to the secretary's
-prompt. Attention's core rules always come first and the persona cannot override them.
+~/.codex is never changed. MCP servers are merged with Attention's own.
 """
 from __future__ import annotations
 
@@ -23,9 +22,8 @@ from pathlib import Path
 import re
 import shutil
 
-from attention.i18n import DEFAULT_PERSONA as PERSONAS, current as current_language, tr
+from attention.i18n import tr
 
-DEFAULT_PERSONA = PERSONAS["zh"]
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,99}$")
 # Attention's predecessor kept plans in its own file; its Skill would write there instead of to Attention's list.
 
@@ -75,32 +73,14 @@ class SecretaryKit:
         temporary.replace(self._config_path)
 
     def config(self) -> dict:
-        """The kit; on first use it starts with everything from the user's Claude and a default persona."""
+        """The kit; on first use it starts with everything from the user's Claude."""
         config = self._read()
         if config is None:
             available = self.available()
             config = {"version": 1, "skills": [{"kind": s["kind"], "id": s["id"]} for s in available["skills"]],
                       "mcp": [{"id": m["id"], "source": "claude"} for m in available["mcp"]]}
             self._write(config)
-            if not self.persona_path.exists():
-                self.set_persona(PERSONAS[current_language()])
         return config
-
-    @property
-    def persona_path(self) -> Path:
-        return self.dir / "persona.md"
-
-    def persona(self) -> str:
-        try:
-            return self.persona_path.read_text(encoding="utf-8")
-        except OSError:
-            return ""
-
-    def set_persona(self, text: str) -> None:
-        if len(text.encode("utf-8")) > 20000:
-            raise ValueError(tr("秘书人格太长了，请控制在 2 万字节以内"))
-        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.persona_path.write_text(text, encoding="utf-8")
 
     # ---- what the user's own Claude has ----------------------------------------------------------------------
     def _claude_skills(self) -> dict:
@@ -269,7 +249,7 @@ class SecretaryKit:
         taken_skills = {(e["kind"], e["id"]) for e in theirs}
         taken_mcp = {e["id"] for e in config["mcp"]}
         return {
-            "tool": tool, "skills": _bundled_listing() + used_skills, "mcp": used_mcp, "persona": self.persona(),
+            "tool": tool, "skills": _bundled_listing() + used_skills, "mcp": used_mcp,
             "addable": {"skills": [public(s) for s in list(pools["skill"].values()) + list(pools["plugin"].values())
                                    if (s["kind"], s["id"]) not in taken_skills],
                         "mcp": [{k: v for k, v in m.items() if k != "config"} for m in claude_mcp.values() if m["id"] not in taken_mcp]},
@@ -341,8 +321,8 @@ class SecretaryKit:
         self._write(config)
 
     # ---- translation for Claude Code -------------------------------------------------------------------------
-    def claude_launch(self, home: Path) -> tuple[list[Path], dict, str]:
-        """Plugin directories, MCP servers and persona text for one Claude Code launch of the secretary."""
+    def claude_launch(self, home: Path) -> tuple[list[Path], dict]:
+        """Plugin directories and MCP servers for one Claude Code launch of the secretary."""
         config = self.config()
         skills, plugins, own, claude_mcp = self._claude_skills(), self._claude_plugins(), self._own_skills(), self._claude_mcp()
         bundle = Path(home) / "secretary-skills"
@@ -368,7 +348,7 @@ class SecretaryKit:
             server = entry.get("config") if entry.get("source") == "attention" else (claude_mcp.get(entry["id"]) or {}).get("config")
             if server:
                 servers[entry["id"]] = server
-        return plugin_dirs, servers, self.persona()
+        return plugin_dirs, servers
 
     # ---- translation for Codex -------------------------------------------------------------------------------
     def codex_launch(self, workspace: Path) -> list[str]:

@@ -81,11 +81,6 @@ class KitChange(BaseModel):
     id: str = Field(min_length=1, max_length=200)
 
 
-class Persona(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    text: str = Field(max_length=20000)
-
-
 class ItemRevision(BaseModel):
     """The revision the window last saw, for a change that sends nothing else (delete, restore)."""
     model_config = ConfigDict(extra="forbid")
@@ -407,7 +402,7 @@ def mount_secretary_api(app, host, auth):
 
     @app.get("/v1/secretary/kit")
     async def secretary_kit(request: Request):
-        """The secretary's Skills, MCP servers and persona, plus what the user's own Claude or Codex (the secretary's
+        """The secretary's Skills and MCP servers, plus what the user's own Claude or Codex (the secretary's
         tool) has that could be added."""
         auth.require_user(request)
         return await asyncio.to_thread(lambda: secretary_kit_store().listing(host.task_tool()))
@@ -425,19 +420,6 @@ def mount_secretary_api(app, host, auth):
             raise HTTPException(422, str(error)) from error
         host._restart_secretary_later()  # Skills and MCP load when the secretary starts
         return await asyncio.to_thread(secretary_kit_store().listing, tool)
-
-    @app.post("/v1/secretary/persona")
-    async def change_persona(body: Persona, request: Request):
-        auth.require_user(request, write=True)
-        try:
-            kit = secretary_kit_store()
-            previous = kit.persona()
-            kit.set_persona(body.text)
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from error
-        if previous != body.text:
-            host._restart_secretary_later()
-        return {"persona": kit.persona()}
 
     @app.post("/v1/items/{item_id}/delete")
     async def delete_item(item_id: str, body: ItemRevision, request: Request):

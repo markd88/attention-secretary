@@ -1,6 +1,6 @@
 const fs=require('fs'),assert=require('assert');
 const js=fs.readFileSync(process.argv[2],'utf8');
-const snippet=js.slice(js.indexOf('  function autosave('),js.indexOf('  autosave($("persona-text")'));
+const snippet=js.slice(js.indexOf('  function autosave('),js.indexOf('  autosave($("secretary-name")'));
 class Field {constructor(){this.value='';this.dataset={};this.handlers={};this.form=new FieldForm();}addEventListener(k,f){(this.handlers[k]??=[]).push(f);}emit(k,e={preventDefault(){}}){for(const f of this.handlers[k]||[])f(e);}}
 class FieldForm {constructor(){this.handlers={};}addEventListener(k,f){this.handlers[k]=f;}}
 const listeners={};const window={addEventListener(k,f){listeners[k]=f;}};

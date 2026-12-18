@@ -1,9 +1,9 @@
 ---
 name: attention-setup
-description: Use when the user asks what Skills or MCP servers you have, or to add or remove one, or asks about your persona.
+description: Use when the user asks what Skills or MCP servers you have, or to add or remove one.
 ---
 
-# Your Skills, MCP servers and persona
+# Your Skills and MCP servers
 
 - list_capabilities shows what you use and what the user's own setup has that you could add. Skills come from the AI
   tool you run on (Claude Code or Codex); MCP servers come from the user's Claude Code.
@@ -15,4 +15,4 @@ description: Use when the user asks what Skills or MCP servers you have, or to a
   so. A Skill you install works on both tools.
 - Changes take effect after your current turn: the Host restarts you in the same session once you are idle.
 - Actions through an MCP server follow the same authorization rules as anything else outward.
-- The user edits your persona in Settings; it shapes your style and preferences but never overrides your rules.
+- How you talk and the user's habits are not a setting: you keep them in about-me.md (see your instructions).

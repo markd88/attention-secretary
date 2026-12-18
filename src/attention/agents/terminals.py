@@ -411,7 +411,7 @@ class TerminalManager:
         elif Path(spec.cwd) == self.host.artifacts.paths.workspace_root():
             skills_off = codex_shared_skills(spec.cwd)  # the secretary's own Skills sit in this shared folder
         if request.role == "main":
-            # The secretary: its rules and the user's persona as instructions, and Attention's trusted hooks so Host
+            # The secretary: its rules and its memory as instructions, and Attention's trusted hooks so Host
             # messages show one line on screen with the details as hidden context (as on Claude).
             prompt_file = claude_argv[claude_argv.index("--system-prompt-file") + 1] if "--system-prompt-file" in claude_argv else None
             note = Path(prompt_file).read_text(encoding="utf-8") if prompt_file else ""

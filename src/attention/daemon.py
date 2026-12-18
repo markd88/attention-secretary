@@ -105,6 +105,7 @@ def build_host(paths, settings, profile=None, *, user_claude=None):
     i18n.save(store, i18n.load(store))
     try:
         host.memory.move_in()
+        host.memory.take_persona()
     except Exception:   # noqa: BLE001 - older notes are nice to have; they never keep the service from starting
         logging.getLogger(__name__).exception("Could not move older notes into the memory files")
     if user_claude is not None:

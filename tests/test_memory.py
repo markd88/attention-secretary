@@ -18,6 +18,9 @@ from test_progress_requests import USER, fixture
 @pytest.fixture
 def task(case):
     host, item, ident, sec, worker, terminal = fixture(case)
+    # The Host started like a new install, so about-me.md holds the default style; most tests want empty files.
+    assert host.memory.read("about-me")["text"].startswith("- 说话简短")
+    host.memory.path("about-me").unlink(); (host.memory.dir / ".about-me-started").unlink()
     yield host, item["id"], ident, sec, worker
     host.terminals.terminals.clear(); host.store.close()
 
@@ -213,6 +216,38 @@ def test_after_compaction_the_files_come_back_as_they_are_now(task):
 
 
 # ---- first use -----------------------------------------------------------------------------------------------
+def test_a_new_user_starts_from_the_default_style_once(task):
+    host, item, ident, sec, worker = task
+    from attention.i18n import DEFAULT_PERSONA
+    host.memory.take_persona()
+    about = host.memory.read("about-me")["text"]
+    first = DEFAULT_PERSONA["zh"].splitlines()[0]
+    assert about.startswith("- " + first) and host.memory.untidy() == []
+    host.memory.write("about-me", "- 讲详细点\n", host.memory.read("about-me")["version"])   # the user's words replace it
+    host.memory.take_persona()
+    assert host.memory.read("about-me")["text"] == "- 讲详细点\n"
+
+
+def test_an_older_persona_becomes_part_of_about_me_and_is_kept_aside(task):
+    host, item, ident, sec, worker = task
+    old = host.memory.dir.parent / "persona.md"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("称呼我老板。\n\n- 不要客套\n")
+    host.memory.take_persona()
+    assert host.memory.read("about-me")["text"] == "- 称呼我老板。\n- 不要客套\n" and host.memory.untidy() == []
+    assert not old.exists() and old.with_name("persona.md.merged").read_text() == "称呼我老板。\n\n- 不要客套\n"
+
+
+def test_an_older_persona_and_learned_habits_are_tidied_into_one(task):
+    host, item, ident, sec, worker = task
+    host.memory.path("about-me").parent.mkdir(parents=True, exist_ok=True)
+    host.memory.path("about-me").write_text("- 先说结果再说原因\n")
+    (host.memory.dir.parent / "persona.md").write_text("说话简短\n")
+    host.memory.take_persona()
+    about = host.memory.read("about-me")["text"]
+    assert about.splitlines()[1:] == ["- 说话简短", "- 先说结果再说原因"] and host.memory.untidy() == ["about-me"]
+
+
 def test_older_notes_move_in_once(case, task):
     host, item, ident, sec, worker = task
     import shutil
