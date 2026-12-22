@@ -204,3 +204,13 @@ struct AppSettings {
     }
     var endpointFile: URL { root.appendingPathComponent("runtime/endpoint.json") }
 }
+
+/// Did macOS ask the app to quit because the Mac is shutting down, restarting or logging out? The quit event says why;
+/// the user's own quit (⌘Q, the menu, the Dock) carries no such reason.
+func quitsWithSystem(_ event: NSAppleEventDescriptor?) -> Bool {
+    guard let event, event.eventClass == 0x61657674, event.eventID == 0x71756974, // 'aevt' 'quit'
+          let why = event.attributeDescriptor(forKeyword: 0x7768793F) ?? event.paramDescriptor(forKeyword: 0x7768793F) // 'why?'
+    else { return false }
+    let shutDown: OSType = 0x73687574, restart: OSType = 0x72657374, logOut: OSType = 0x726C676F // 'shut' 'rest' 'rlgo'
+    return [shutDown, restart, logOut].contains(why.typeCodeValue) || [shutDown, restart, logOut].contains(why.enumCodeValue)
+}

@@ -25,6 +25,7 @@ from attention.research.fetch import PublicSourceFetcher
 from attention.research.search import PublicResearch
 from attention.runtime.quota import ReservationDenied
 from attention.runtime.store import encode
+from attention.runtime.task_messages import TaskMessage, TaskMessages, missed
 from attention.runtime.timers import TimerService
 
 
@@ -199,6 +200,9 @@ EXECUTOR_NOTE = ("This message was sent by Attention on behalf of the user's sec
 SECRETARY_HOST_EVENTS = {"execution.progress", "run.retry_requested", "initiative.update", "delivery.unconfirmed"}
 SETUP_RECHECK_SECONDS = 300  # while the user's Claude can't run the secretary, look again every five minutes
 QUICK_EXIT_SECONDS = 20  # a secretary terminal that ends sooner than this did not really start
+
+CONTINUE_STOPPED = "The user explicitly continued this stopped execution. Read the latest goal and item before doing more."
+
 
 def _handoff_text(execution, purpose, folder=None) -> str:
     from attention.goals.initiative import PRE_RESEARCH, PRE_RESEARCH_NOTE
@@ -924,6 +928,7 @@ class SecretaryCoordinator:
         with self.store.transaction() as connection:
             pending = connection.execute("SELECT 1 FROM settings WHERE key=?", ("pending_item_stop:" + item_id,)).fetchone()
         for execution in self.executions.iter_all(item_id):
+            TaskMessages(self.store).clear(execution["execution_id"])
             if execution["state"] == "accepted" or (execution["state"] == "stopped" and not pending):
                 continue
             self.executions.revoke(execution["execution_id"], actor)
@@ -1060,6 +1065,8 @@ class SecretaryCoordinator:
     def _retire_sessions(self, item_id, actor, keep=None):
         """A task keeps only one session: stop the others (their transcripts stay; they are no longer the task's)."""
         for execution in self.executions.iter_all(item_id):
+            if execution["execution_id"] != keep:
+                TaskMessages(self.store).clear(execution["execution_id"])
             if execution["execution_id"] == keep or execution["state"] in {"stopped", "accepted"}:
                 continue
             if execution["mode"] == "managed" or execution["capabilities"].get("user_session"):
@@ -1077,6 +1084,8 @@ class SecretaryCoordinator:
                 and not session["locator"].get("project")):
             reports = [report.get("summary", "") for report in self.executions.reports(session["execution_id"], limit=3)]
             progress = "\n".join(text for text in [session.get("summary") or "", *reports] if text)[:4000]
+            waiting = missed(TaskMessages(self.store).waiting(session["execution_id"]))
+            progress = "\n\n".join(text for text in [progress, waiting] if text)
             self._retire_sessions(item_id, actor)
             return None, ("此前在 Attention 工作目录里的进展：\n" + progress) if progress else ""
         return session, ""
@@ -1098,17 +1107,24 @@ class SecretaryCoordinator:
         return None
 
     def _open_user_session(self, execution, actor=None):
+        was_open = self.terminals.get(execution["execution_id"]) is not None
         self.terminals.open_user_session(execution["execution_id"], execution["handoff"].get("title") or "会话",
                                          execution["locator"]["session_id"], execution["locator"]["workspace"],
                                          reporting=self._user_session_reporting(execution, actor))
+        waiting = [] if was_open else TaskMessages(self.store).waiting(execution["execution_id"])
+        if waiting:   # handed over before Attention last stopped, never typed in
+            self._queue_for_user_session(execution, missed(waiting), [message["id"] for message in waiting])
 
     def _message_user_session(self, execution, purpose):
         """Send a secretary instruction into the user's own session for this task (opened with their config)."""
         if not self.terminals.get(execution["execution_id"]):
             self._open_user_session(execution)
+        self._queue_for_user_session(execution, purpose, [TaskMessages(self.store).save(execution["execution_id"], purpose)])
+
+    def _queue_for_user_session(self, execution, text, ids):
         from attention.i18n import tr
         line = "📋 " + tr("秘书：") + (execution["handoff"].get("title") or "")[:30]
-        self.terminals.get(execution["execution_id"]).queue.append((line, EXECUTOR_NOTE + "\n" + purpose))
+        self.terminals.get(execution["execution_id"]).queue.append(TaskMessage.of(line, EXECUTOR_NOTE + "\n" + text, ids))
 
     # ---- which CLI runs new task sessions ----------------------------------------------------------------------
     def recheck_tools(self) -> dict:
@@ -1327,6 +1343,9 @@ class SecretaryCoordinator:
                 parts.append("此前的进展：\n" + notes)
             if talk:
                 parts.append("之前对话的最后几轮：\n" + talk)
+            waiting = missed(TaskMessages(self.store).waiting(session["execution_id"]))
+            if waiting:
+                parts.append(waiting)
             carried = "\n\n".join(parts)
             self._retire_sessions(item_id, actor)
         objective = (item.get("next_action") or item["title"]) + ("\n\n" + carried if carried else "")
@@ -1467,7 +1486,7 @@ class SecretaryCoordinator:
                                       kind="user.execution.continue",goal_id="__office__",payload={"execution_id":execution_id},created_at=self.clock.now()), actor)
             self.ledger._write(connection,item["id"],item["collection"],self.ledger.record(item["id"])["data"],actor,[source],kind="execution.continued")
         try:
-            await self._launch_execution(self.executions.get(execution_id), "The user explicitly continued this stopped execution. Read the latest goal and item before doing more.",user_initiated=True)
+            await self._launch_execution(self.executions.get(execution_id), CONTINUE_STOPPED,user_initiated=True)
         except Exception:
             if execution["goal_id"]:
                 await self.supervisor.pause_goal(execution["goal_id"])
@@ -1496,21 +1515,34 @@ class SecretaryCoordinator:
         if not self.terminals.available():
             return await self.supervisor.start(request)
         ident = execution["execution_id"]
-        message = None
+        existing = self.terminals.get(ident)
+        messages, message = TaskMessages(self.store), None
+        # Handed over before Attention last stopped and never typed in: the reopened session gets them now.
+        waiting = [] if existing else messages.waiting(ident)
+        saved = []
+        if purpose is not None and purpose != CONTINUE_STOPPED:   # (that one is said again by the next 去推进)
+            saved = [messages.save(ident, purpose)]
+        if waiting:
+            objective = execution["handoff"].get("objective", "")
+            purpose = "\n\n".join(text for text in [purpose, missed(waiting, known=objective)] if text) or objective
         if purpose is not None:
             # One short line on screen; the full handoff reaches Claude as hidden context (same as the secretary's own).
             from attention.i18n import tr
             title = (execution["handoff"].get("title") or execution["handoff"]["objective"])[:30]
             line = "📋 " + (tr("推进：") if user_initiated else tr("秘书：")) + title
-            message = (line, EXECUTOR_NOTE + "\n" + _handoff_text(execution, purpose, folder))
-        existing = self.terminals.get(ident)
+            message = TaskMessage.of(line, EXECUTOR_NOTE + "\n" + _handoff_text(execution, purpose, folder),
+                                     [entry["id"] for entry in waiting] + saved)
         if existing:
             if message:
                 existing.queue.append(message)
             return existing.run_id
         self.terminals.forget(ident)
-        terminal = self.terminals.open(ident, execution["handoff"].get("title") or execution["handoff"]["objective"][:40],
-                                       request, message, user_initiated=user_initiated)
+        try:
+            terminal = self.terminals.open(ident, execution["handoff"].get("title") or execution["handoff"]["objective"][:40],
+                                           request, message, user_initiated=user_initiated)
+        except Exception:
+            messages.arrived(saved)   # whoever asked is told it didn't start; it isn't waiting for anything
+            raise
         return terminal.run_id
 
     @staticmethod

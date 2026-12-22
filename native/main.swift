@@ -8,11 +8,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quitting=false
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
         if CommandLine.arguments.contains("--quit-after-snapshot") {return .terminateNow} // isolated capture must not stop its test Host
-        if quitting {return .terminateCancel}
+        // Shutting down, restarting, logging out: a question here would hold up the whole Mac until someone clicks it.
+        let withSystem=quitsWithSystem(NSAppleEventManager.shared().currentAppleEvent)
+        if quitting {return withSystem ? .terminateLater : .terminateCancel}
+        if withSystem {
+            quitting=true
+            // Quit even if the stop isn't confirmed: the service saves what is unfinished before it closes anything.
+            client.stopForExit(limit:20) { _ in sender.reply(toApplicationShouldTerminate:true) }
+            return .terminateLater
+        }
         let alert=NSAlert();alert.messageText=L("退出 Attention？")
         alert.informativeText=L("秘书和正在跑的任务会停下，记录都会保留。")
         alert.addButton(withTitle:L("退出 Attention"));alert.addButton(withTitle:L("取消"))
-        guard alert.runModal() == .alertFirstButtonReturn else {return .terminateCancel}
+        let answer=alert.runModal()
+        if quitting {return .terminateLater} // the Mac began shutting down while the question was open
+        guard answer == .alertFirstButtonReturn else {return .terminateCancel}
         quitting=true
         client.stopForExit { result in
             switch result {

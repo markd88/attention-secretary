@@ -96,7 +96,7 @@ Tell the secretary "this happens in `~/code/xxx`" and the task remembers the fol
 <summary>Closing the window and quitting</summary>
 
 - **Close the work window (⌘W)**: the menu bar, the pet and the secretary keep working.
-- **Quit Attention (⌘Q)**: stops the secretary and its sessions, then quits. Items and history stay. It starts again the next time you open Attention, not at login.
+- **Quit Attention (⌘Q)**: stops the secretary and its sessions, then quits. Items and history stay. It starts again the next time you open Attention, not at login. When the Mac shuts down, restarts or logs out, it stops and quits by itself, without asking.
 
 </details>
 

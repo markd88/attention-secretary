@@ -295,3 +295,42 @@ def test_menu_bar_icon_has_no_tooltip():
     status = (root / "native/StatusItem.swift").read_text(encoding="utf-8")
     assert "self.statusLine.title = text" in status
     assert "setAccessibilityLabel(name + text)" in status   # a screen reader still hears the state on the icon
+
+
+def test_only_a_shutdown_restart_or_logout_quits_without_asking(tmp_path):
+    """User 2026-12-21: updating macOS was held up by Attention's quit question until it was clicked. Sends this process
+    real quit events, as macOS does, and reads them where the app does."""
+    binary = _compile_settings_probe(tmp_path, "quit-reason", '''
+final class Probe: NSObject {
+    var seen: [Bool] = []
+    @objc func quit(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        seen.append(quitsWithSystem(NSAppleEventManager.shared().currentAppleEvent))
+    }
+}
+let probe = Probe()
+NSAppleEventManager.shared().setEventHandler(probe, andSelector: #selector(Probe.quit(_:reply:)), forEventClass: 0x61657674, andEventID: 0x71756974)
+func send(_ why: NSAppleEventDescriptor?, attribute: Bool) {
+    let event = NSAppleEventDescriptor(eventClass: 0x61657674, eventID: 0x71756974, targetDescriptor: .currentProcess(),
+                                       returnID: -1, transactionID: 0)
+    if let why { if attribute { event.setAttribute(why, forKeyword: 0x7768793F) } else { event.setParam(why, forKeyword: 0x7768793F) } }
+    _ = try! event.sendEvent(options: [.waitForReply], timeout: 5)
+}
+for attribute in [true, false] {
+    for code in ["shut", "rest", "rlgo", "quia"] {
+        let value = code.utf8.reduce(OSType(0)) { $0 << 8 | OSType($1) }
+        send(NSAppleEventDescriptor(typeCode: value), attribute: attribute)
+        send(NSAppleEventDescriptor(enumCode: value), attribute: attribute)
+    }
+}
+send(nil, attribute: true)
+print(probe.seen.map { $0 ? "1" : "0" }.joined(), quitsWithSystem(nil))
+''')
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+    assert result.stdout.split() == ["1111110011111100" + "0", "false"], result.stderr
+
+
+def test_a_quit_with_the_system_never_shows_a_question():
+    source = (ROOT / "native/main.swift").read_text()
+    handler = source.split("func applicationShouldTerminate(", 1)[1].split("func applicationDidFinishLaunching", 1)[0]
+    before_the_question = handler.split("NSAlert()", 1)[0]
+    assert "if withSystem {" in before_the_question and "toApplicationShouldTerminate:true" in before_the_question

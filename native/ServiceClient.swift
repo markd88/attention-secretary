@@ -52,7 +52,7 @@ final class ServiceClient: NSObject, URLSessionTaskDelegate {
             } catch {DispatchQueue.main.async{completion(.failure(error))}}
         }
     }
-    func stopForExit(completion:@escaping(Result<Void,Error>)->Void) {
+    func stopForExit(limit:TimeInterval=60,completion:@escaping(Result<Void,Error>)->Void) {
         // Use our bundled trusted executable, never a model/server-provided command.
         let binary=Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/backend/attention-backend")
         let process=Process()
@@ -65,7 +65,7 @@ final class ServiceClient: NSObject, URLSessionTaskDelegate {
         }}
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline:.now()+60) {
+            DispatchQueue.global().asyncAfter(deadline:.now()+limit) {
                 if process.isRunning {process.terminate()}
             }
         } catch {completion(.failure(error))}

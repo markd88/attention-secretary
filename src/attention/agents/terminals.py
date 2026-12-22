@@ -24,6 +24,7 @@ from uuid import uuid4
 from attention.eventlog import of as events_of
 from attention.contracts import RunContext, RunRequest
 from attention.runtime.store import encode
+from attention.runtime.task_messages import TaskMessages
 
 BUFFER_LIMIT = 512 * 1024
 # Sessions Attention starts never update the CLI behind the user's back (Claude Code otherwise updates itself in the
@@ -134,6 +135,7 @@ class Terminal:
         self.idle, self.opened_at, self.last_user_input = False, time.time(), 0.0
         self.session_id = request.session_id if request is not None else None
         self.queue: list = []  # text, or (screen line, hidden note) for Host messages shown as one short line
+        self.arriving: tuple = ()  # saved task messages typed in (or given at launch), until the turn they start begins
         self.exit_code = None
         self.turns = 0
         self.prompted = False  # has anyone (user or Host) submitted a message yet
@@ -198,6 +200,7 @@ class TerminalManager:
         self.host = host
         from attention.runtime.terminal_deliveries import TerminalDeliveries
         self.deliveries = TerminalDeliveries(host.store)
+        self.messages = TaskMessages(host.store)
         self.terminals: dict[str, Terminal] = {}
         self.startup_grace = 3.0
         self.exit_grace = 3.0  # seconds a closing Claude gets before it is killed
@@ -246,8 +249,9 @@ class TerminalManager:
         context = RunContext(goal_id=request.goal_id, run_id=request.run_id,
                              actor_id="main" if request.role == "main" else request.worker_id,
                              role=request.role, grant_id=request.grant_id, fence=request.fence)
-        launch = {}
+        launch, arriving = {}, ()
         if getattr(request, "tool", "claude") == "codex" and first_message:
+            arriving = getattr(first_message, "ids", ())
             line, note = first_message if isinstance(first_message, tuple) else (first_message, "")
             launch, first_message = {"prompt": line, "instructions": note}, None
         try:
@@ -262,6 +266,9 @@ class TerminalManager:
             terminal.prompted, terminal.idle = True, False  # it starts working on the prompt right away
             terminal.first_words = launch["prompt"]
             self._turn_by(terminal, user=False)   # handed over by the Host, as when it is typed in (inject)
+            terminal.arriving = arriving
+            if not terminal.codex_hooks:   # nothing will say the turn began
+                self._arrived(terminal)
         if first_message:
             terminal.queue.append(first_message)
         terminal.user_engaged = user_initiated and request.role == "worker"
@@ -813,6 +820,8 @@ class TerminalManager:
                     self.deliveries.phase(terminal.delivery_id, "submitted")
                     terminal.awaiting_submit = False
                     terminal.host_delivery_id = None
+                if not notice:   # a message of the user's own carries along whatever was still in the input box
+                    self._arrived(terminal)
                 self._record_prompt(terminal, payload.get("prompt"), host_typed)
                 terminal.turn_started = time.time()
                 events_of(self.host).record("turn_start", key=terminal.key,
@@ -1172,10 +1181,17 @@ class TerminalManager:
         for terminal in list(self.terminals.values()):
             if terminal.queue and self.can_inject(terminal.key):
                 message = terminal.queue.pop(0)
+                terminal.arriving += getattr(message, "ids", ())
                 if isinstance(message, tuple):
                     await self.inject(terminal.key, message[0], note=message[1])
                 else:
                     await self.inject(terminal.key, message)
+                if terminal.tool == "codex" and not terminal.codex_hooks:   # nothing will say the turn began
+                    self._arrived(terminal)
+
+    def _arrived(self, terminal):
+        self.messages.arrived(terminal.arriving)
+        terminal.arriving = ()
 
     # ---- closing ----------------------------------------------------------------------------------
     def close(self, actor, key):
@@ -1193,6 +1209,7 @@ class TerminalManager:
         Claude can take a few seconds to exit (its own exit hooks, flushing the transcript); waiting for that
         here would freeze the whole Host, including what the user types into other terminals.
         """
+        self.messages.clear(key)   # closed on purpose, unlike quitting (close_now), which keeps them for next time
         terminal = self.terminals.get(key)
         if terminal is None or terminal.process is None or terminal.closing_since is not None:
             return
@@ -1234,14 +1251,14 @@ class TerminalManager:
         return done
 
     def close_now(self, key=None):
-        for terminal in list(self.terminals.values()):
-            if key is not None and terminal.key != key or terminal.process is None:
-                continue
+        closing = [t for t in self.terminals.values() if t.process is not None and key in (None, t.key)]
+        for terminal in closing:   # ask them all first, so they exit side by side: a Mac shutting down doesn't wait long
             events_of(self.host).record("terminal_close", key=terminal.key)
             try:
                 os.killpg(terminal.process.pid, signal.SIGTERM)
             except OSError:
                 pass
+        for terminal in closing:
             try:
                 self._wait_reading(terminal, 3)
             except subprocess.TimeoutExpired:

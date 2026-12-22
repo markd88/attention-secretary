@@ -13,6 +13,7 @@ from attention.contracts import ActorContext
 from attention.followups import FollowUps
 from attention.goals.initiative import CLAIM_PREFIX
 from attention.progress_requests import PREFIX as PROGRESS_PREFIX
+from attention.runtime.task_messages import TaskMessages
 from attention.today import TodayMarks
 
 LEFTOVERS_DONE_KEY = "migration:closed_items_deleted"
@@ -38,6 +39,7 @@ def _forget(host, connection, item_id: str) -> None:
     connection.execute("DELETE FROM settings WHERE key=?", (CLAIM_PREFIX + item_id,))
     connection.execute("DELETE FROM settings WHERE key LIKE ? AND json_extract(value_json,'$.item_id')=?",
                        (PROGRESS_PREFIX + "%", item_id))
+    TaskMessages.forget_item(connection, item_id)
     TodayMarks(host.store, host.clock).clear(item_id)
     # Questions about the item: the card the user just answered as well as any still waiting.
     decisions = [row[0] for row in connection.execute(
